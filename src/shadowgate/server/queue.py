@@ -5,7 +5,15 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
+
+
+class CompletionOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    DUPLICATE = "duplicate"
+    NOT_FOUND = "not_found"
+    CONFLICT = "conflict"
 
 
 @dataclass
@@ -52,37 +60,41 @@ class SqlQueue:
         )
         self._conn.commit()
 
-    def claim_next(self, agent_id: str | None = None) -> ClaimedJob | None:
-        if agent_id is None:
-            cur = self._conn.execute(
-                """
-                UPDATE qjobs SET status='running'
-                WHERE id = (SELECT id FROM qjobs WHERE status='queued' ORDER BY rowid LIMIT 1)
-                RETURNING id, action, params
-                """
-            )
-        else:
-            cur = self._conn.execute(
-                """
-                UPDATE qjobs SET status='running'
-                WHERE id = (SELECT id FROM qjobs WHERE status='queued'
-                            AND agent_id=? ORDER BY rowid LIMIT 1)
-                RETURNING id, action, params
-                """,
-                (agent_id,),
-            )
+    def claim_next(self, agent_id: str) -> ClaimedJob | None:
+        cur = self._conn.execute(
+            """
+            UPDATE qjobs SET status='running'
+            WHERE id = (SELECT id FROM qjobs WHERE status='queued'
+                        AND agent_id=? ORDER BY rowid LIMIT 1)
+            RETURNING id, action, params
+            """,
+            (agent_id,),
+        )
         row = cur.fetchone()
         self._conn.commit()
         if row is None:
             return None
         return ClaimedJob(id=row[0], action=row[1], params=json.loads(row[2]))
 
-    def complete(self, job_id: str, ok: bool, data: dict[str, Any]) -> None:
-        self._conn.execute(
-            "UPDATE qjobs SET status=? WHERE id=?",
-            ("done" if ok else "failed", job_id),
-        )
+    def complete(
+        self, job_id: str, *, agent_id: str, success: bool, data: dict[str, Any]
+    ) -> CompletionOutcome:
+        status = "done" if success else "failed"
+        updated = self._conn.execute(
+            "UPDATE qjobs SET status=? WHERE id=? AND agent_id=? AND status='running'",
+            (status, job_id, agent_id),
+        ).rowcount
         self._conn.commit()
+        if updated:
+            return CompletionOutcome.ACCEPTED
+        row = self._conn.execute(
+            "SELECT status FROM qjobs WHERE id=? AND agent_id=?", (job_id, agent_id)
+        ).fetchone()
+        if row is None:
+            return CompletionOutcome.NOT_FOUND
+        if row[0] == status:
+            return CompletionOutcome.DUPLICATE
+        return CompletionOutcome.CONFLICT
 
     def stats(self) -> dict[str, int]:
         rows = self._conn.execute("SELECT status, COUNT(*) FROM qjobs GROUP BY status").fetchall()
