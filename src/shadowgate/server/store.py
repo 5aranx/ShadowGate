@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
-import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -17,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from shadowgate.server.audit import AuditLog
-from shadowgate.server.db import locked
+from shadowgate.server.db import Transaction, locked
 from shadowgate.server.queue import SqlQueue
 
 
@@ -31,15 +30,16 @@ class Store:
     def __init__(self, path: str, audit: AuditLog | None = None) -> None:
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        # Guards self._conn, which the queue and run engine share (see server/db.py).
-        self._lock = threading.RLock()
         self._conn = sqlite3.connect(path, check_same_thread=False)
+        # Lock and unit of work for self._conn, shared with the queue and run engine.
+        self._lock = Transaction(self._conn)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._setup()
         self.queue = SqlQueue(path, conn=self._conn, lock=self._lock)
         self.audit: AuditLog = audit or AuditLog(str(Path(path).parent / "audit.log"))
+        self.audit.attach(self._lock)
         from shadowgate.server.runs import RunEngine
 
         self.engine = RunEngine(self._conn, self.queue, self.audit, lock=self._lock)
@@ -79,7 +79,6 @@ class Store:
             "INSERT INTO enroll_tokens(token,minted_at,expires_at,agent_id) VALUES(?,?,?,?)",
             (token, minted.isoformat(), expires.isoformat(), agent_id),
         )
-        self._conn.commit()
         return token
 
     def enroll_agent(
@@ -112,9 +111,15 @@ class Store:
                     conn.rollback()
                     return EnrollOutcome.CONFLICT, None
                 tags = row[0]
-        self.audit.append("agent_enrolled", actor=agent_id, target="server",
-                          detail={"tags": tags, "bound": bound, "reclaimed": not inserted})
+            # Inside the transaction: if the audit write fails, the enrollment and the
+            # token burn roll back, so no credential exists that nobody received.
+            self.audit.append("agent_enrolled", actor=agent_id, target="server",
+                              detail={"tags": tags, "bound": bound, "reclaimed": not inserted})
         return EnrollOutcome.ENROLLED, secret
+
+    def transaction(self) -> Transaction:
+        """One atomic unit of work over the store, queue and run engine."""
+        return self._lock
 
     @locked
     def authenticate_agent(self, token: str) -> str | None:

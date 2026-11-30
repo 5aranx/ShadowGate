@@ -1,6 +1,8 @@
-"""Agent credential file: server URL, agent id and the secret issued at enrollment.
+"""Agent credential file: server URL, agent id, the secret issued at enrollment, and
+optionally the CA certificate that the server's TLS certificate must chain to.
 
-The secret never appears on a command line. ``shadowgate agent enroll`` writes this file
+The secret never appears on a command line. Plain HTTP is allowed only to a loopback
+address; a remote server must use HTTPS. ``shadowgate agent enroll`` writes this file
 with mode 0600 and refuses to overwrite an existing one; ``shadowgate agent run`` refuses
 a file that other users can read or write.
 """
@@ -9,8 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,6 +30,7 @@ class AgentConfig:
     server_url: str
     agent_id: str
     agent_token: str
+    ca_pem: str | None = None  # pinned CA; None means the system trust store
 
     def __post_init__(self) -> None:
         for name in ("server_url", "agent_id", "agent_token"):
@@ -34,12 +38,39 @@ class AgentConfig:
             if not isinstance(value, str) or not value.strip():
                 raise AgentConfigError(f"{name} must be a non-empty string")
         check_server_url(self.server_url)
+        if self.ca_pem is not None:
+            if urlsplit(self.server_url).scheme != "https":
+                raise AgentConfigError("a CA certificate only applies to an https:// server")
+            self.ssl_context()  # fail now, not on the first poll
+
+    def ssl_context(self) -> ssl.SSLContext | bool:
+        """What httpx should verify the server against."""
+        if urlsplit(self.server_url).scheme != "https":
+            return True  # plain HTTP to loopback: nothing to verify
+        if self.ca_pem is None:
+            return ssl.create_default_context()
+        try:
+            return ssl.create_default_context(cadata=self.ca_pem)
+        except (ssl.SSLError, ValueError) as exc:
+            raise AgentConfigError(f"the CA certificate is not valid PEM: {exc}") from None
+
+    def as_dict(self) -> dict[str, str]:
+        data = {"server_url": self.server_url, "agent_id": self.agent_id,
+                "agent_token": self.agent_token}
+        if self.ca_pem is not None:
+            data["ca_pem"] = self.ca_pem
+        return data
 
 
 def check_server_url(url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise AgentConfigError(f"server URL must be http(s)://host[:port], got {url!r}")
+    if is_plaintext_remote(url):
+        raise AgentConfigError(
+            f"refusing plain HTTP to {parts.hostname}: the agent credential would travel in "
+            "clear text; use https:// (see `shadowgate tls init`)"
+        )
 
 
 def is_plaintext_remote(url: str) -> bool:
@@ -56,7 +87,7 @@ def write_config(path: Path, config: AgentConfig) -> None:
     except FileExistsError:
         raise AgentConfigError(f"{path} already exists; refusing to overwrite it") from None
     with os.fdopen(fd, "w") as f:
-        json.dump(asdict(config), f, indent=2)
+        json.dump(config.as_dict(), f, indent=2)
         f.write("\n")
 
 
@@ -80,6 +111,9 @@ def load_config(path: Path) -> AgentConfig:
         raw = json.loads(text)
     except ValueError:
         raise AgentConfigError(f"{path} is not valid JSON") from None
-    if not isinstance(raw, dict) or set(raw) != {"server_url", "agent_id", "agent_token"}:
-        raise AgentConfigError(f"{path} must contain exactly server_url, agent_id, agent_token")
+    required = {"server_url", "agent_id", "agent_token"}
+    if not isinstance(raw, dict) or not required <= set(raw) <= required | {"ca_pem"}:
+        raise AgentConfigError(
+            f"{path} must contain server_url, agent_id, agent_token and optionally ca_pem"
+        )
     return AgentConfig(**raw)

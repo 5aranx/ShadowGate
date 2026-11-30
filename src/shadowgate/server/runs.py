@@ -6,14 +6,13 @@ and enqueues its compensating steps.
 from __future__ import annotations
 
 import sqlite3
-import threading
 import uuid
 from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
 from shadowgate.server.audit import AuditLog
-from shadowgate.server.db import locked
+from shadowgate.server.db import Transaction, locked
 from shadowgate.server.orchestrator import Runbook, Step, matches, topo_order
 from shadowgate.server.queue import SqlQueue
 
@@ -21,10 +20,10 @@ from shadowgate.server.queue import SqlQueue
 class RunEngine:
     def __init__(
         self, conn: sqlite3.Connection, queue: SqlQueue, audit: AuditLog,
-        lock: threading.RLock | None = None,
+        lock: Transaction | None = None,
     ) -> None:
         self._conn = conn
-        self._lock = lock or threading.RLock()
+        self._lock = lock or Transaction(conn)
         self.queue = queue
         self.audit = audit
         self._setup()
@@ -53,7 +52,6 @@ class RunEngine:
         self._conn.execute(
             "INSERT OR REPLACE INTO runbooks(name,spec) VALUES(?,?)", (runbook.name, spec)
         )
-        self._conn.commit()
 
     @locked
     def get_runbook_spec(self, name: str) -> str | None:
@@ -83,7 +81,6 @@ class RunEngine:
                         " VALUES(?,?,?,'pending')",
                         (run_id, step.name, agent["id"]),
                     )
-        self._conn.commit()
         self.audit.append("run_started", actor="operator", target=run_id,
                           detail={"runbook": runbook.name})
         for name in topo_order(runbook):
@@ -129,7 +126,6 @@ class RunEngine:
             )
             self.audit.append("job_enqueued", actor="runbook", target=agent_id,
                               detail={"job_id": job_id, "action": step.action, "run": run_id})
-        self._conn.commit()
 
     @locked
     def on_job_result(self, job_id: str, ok: bool) -> dict[str, Any] | None:
@@ -146,7 +142,6 @@ class RunEngine:
         )
         self._conn.execute("DELETE FROM run_jobs WHERE job_id=?", (job_id,))
         run_row = self._conn.execute("SELECT runbook FROM runs WHERE id=?", (run_id,)).fetchone()
-        self._conn.commit()
         if not ok:
             self._fail_run(run_id, run_row[0] if run_row else "")
             return {"run_id": run_id, "status": "failed"}
@@ -192,7 +187,6 @@ class RunEngine:
                         "UPDATE run_steps SET status=? WHERE run_id=? AND step=?",
                         ("failed" if failed else "done", run_id, step.name),
                     )
-                    self._conn.commit()
                     if failed:
                         self._fail_run(run_id, runbook_name)
                         return
@@ -212,7 +206,6 @@ class RunEngine:
         ).fetchone()[0]
         if not_done == 0:
             self._conn.execute("UPDATE runs SET status='done' WHERE id=?", (run_id,))
-            self._conn.commit()
             self.audit.append("run_completed", actor="engine", target=run_id, detail={})
 
     def _agents_for_run(self, run_id: str) -> list[dict[str, Any]]:
@@ -227,7 +220,6 @@ class RunEngine:
 
     def _fail_run(self, run_id: str, runbook_name: str) -> None:
         self._conn.execute("UPDATE runs SET status='failed' WHERE id=?", (run_id,))
-        self._conn.commit()
         self.audit.append("run_failed", actor="engine", target=run_id, detail={})
         spec = self.get_runbook_spec(runbook_name)
         if spec is None:
@@ -258,7 +250,6 @@ class RunEngine:
                 )
                 self.audit.append("compensation_enqueued", actor="engine", target=agent_id,
                                   detail={"job_id": job_id, "action": step.action, "run": run_id})
-        self._conn.commit()
 
     @locked
     def run_status(self, run_id: str) -> dict[str, Any] | None:

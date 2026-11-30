@@ -5,6 +5,36 @@ All notable changes to ShadowGate are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). The version is defined once, in
 `src/shadowgate/version.py`.
 
+## [Unreleased]
+
+### Added
+- Audit head anchor (`<log>.head`): `GET /audit?verify=true` now detects removed or rewritten
+  newest entries and returns a `verification` object (entries, how many verified, anchored
+  count, error). Tampering found while writing is recorded as `audit_anchor_mismatch` and
+  the old anchor is kept.
+
+- Built-in HTTPS: `shadowgate tls init` (private CA + server certificate),
+  `shadowgate server --tls-cert/--tls-key`, and `agent enroll --ca-file`, which pins the
+  CA in the agent's credential file.
+
+- `examples/demo.sh`: one-command end-to-end demo (HTTPS, three agents, a runbook run,
+  audit verification and a tamper check). CI runs it, on Python 3.12 and 3.13.
+
+### Changed
+- The server refuses a non-loopback bind without TLS (`--allow-plaintext` overrides), and
+  agents refuse plain HTTP to non-loopback hosts. An agent stops (exit 2) when the server
+  certificate fails verification instead of retrying forever.
+- Audit appends are O(1) instead of re-reading the whole log.
+
+### Fixed
+- Each request is now one database transaction. A failure part-way (audit write, run
+  engine, enqueue) rolls everything back: no job stuck `running` after a failed claim, no
+  enrollment whose credential nobody received, and a retried result after a server error
+  is recorded and advances the run instead of returning `duplicate`.
+- Audit entries are written just before the database commits and dropped on rollback.
+- A `.env` file may hold other programs' variables; only unknown `SHADOWGATE_*` keys are
+  rejected, and `shadowgate server` reports them without a traceback.
+
 ## [0.1.0] - 2026-11-30
 
 First pre-release. Suitable for loopback evaluation with several agents on one host;

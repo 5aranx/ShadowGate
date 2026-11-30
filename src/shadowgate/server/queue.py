@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from shadowgate.server.db import locked
+from shadowgate.server.db import Transaction, locked
 
 
 class CompletionOutcome(StrEnum):
@@ -30,20 +29,20 @@ class SqlQueue:
     """Synchronous SQLite queue for correctness tests; the async wrapper is a
     thin coroutine around the same pattern. Atomicity comes from a single
     UPDATE constrained to status='queued'. A connection shared with other components
-    must be passed together with the lock that guards it."""
+    must be passed together with the Transaction that guards it."""
 
     def __init__(
         self,
         path: str,
         conn: sqlite3.Connection | None = None,
-        lock: threading.RLock | None = None,
+        lock: Transaction | None = None,
     ) -> None:
         self.path = path
-        self._lock = lock or threading.RLock()
         if conn is not None:
             self._conn = conn
         else:
             self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._lock = lock or Transaction(self._conn)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._setup()
@@ -70,7 +69,6 @@ class SqlQueue:
             "INSERT INTO qjobs(id,agent_id,action,params,status) VALUES(?,?,?,?,'queued')",
             (job_id, agent_id, action, json.dumps(params)),
         )
-        self._conn.commit()
 
     @locked
     def claim_next(self, agent_id: str) -> ClaimedJob | None:
@@ -84,7 +82,6 @@ class SqlQueue:
             (agent_id,),
         )
         row = cur.fetchone()
-        self._conn.commit()
         if row is None:
             return None
         return ClaimedJob(id=row[0], action=row[1], params=json.loads(row[2]))
@@ -98,7 +95,6 @@ class SqlQueue:
             "UPDATE qjobs SET status=? WHERE id=? AND agent_id=? AND status='running'",
             (status, job_id, agent_id),
         ).rowcount
-        self._conn.commit()
         if updated:
             return CompletionOutcome.ACCEPTED
         row = self._conn.execute(
