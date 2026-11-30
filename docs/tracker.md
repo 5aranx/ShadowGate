@@ -1108,7 +1108,7 @@ All user-visible items are listed in the README's Known limitations.
 | Scope | Assessment |
 |---|---|
 | Commit M7 to `main` as a reviewed milestone (not a release) | Reasonable once the owner decides B3 (or accepts it as documented) and B6. Security goals are verified, and CI-equivalent checks are green. |
-| Tagged pre-release / public publication | Blockers B1–B6 resolved (§10–§13); tagging `v0.1.0` awaits the owner |
+| Tagged pre-release / public publication | **Released:** `v0.1.0` tagged 2026-11-30 (B1–B6 resolved, §10–§13) |
 | Multi-agent or networked deployment | Loopback multi-agent use works (B2, B4 resolved, §11–§12). Networked: **not ready**, no TLS (T14). |
 
 ## 10. Blocker 3 fix, license and documentation cleanup (2026-11-30)
@@ -1265,3 +1265,4 @@ wheel and sdist carry version 0.1.0, the new description, and no removed depende
 | 2026-11-30 | B2 fixed for one server process (§11): shared-connection lock (E1, V1), per-file audit append lock (E2), Poller retries transient 401. 8 tests added (85 total); the 4 concurrency tests fail on the unfixed tree. T11 transaction boundaries and T12 anchoring/O(1) remain open. |
 | 2026-11-30 | T10 done (§12): `shadowgate server`, `agent enroll` (token via stdin, 0600 credential file), `agent run`, `plugin list`; `run.sh` uses the CLI. 25 tests incl. a real-process end-to-end test (110 total). B4 resolved. |
 | 2026-11-30 | B5 resolved with T18 (§13): accurate `pyproject` description, single-source version, CHANGELOG, removed `models.py` and 4 unused dependencies. 110 passed (repo and clean frozen copy); wheel metadata checked. All release blockers B1–B6 resolved; tagging awaits the owner. |
+| 2026-11-30 | `v0.1.0` tagged on `main` (owner-approved); CHANGELOG dated. |

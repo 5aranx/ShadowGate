@@ -5,7 +5,7 @@ All notable changes to ShadowGate are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). The version is defined once, in
 `src/shadowgate/version.py`.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-11-30
 
 First pre-release. Suitable for loopback evaluation with several agents on one host;
 not for networked use (no TLS). See README, Known limitations.
@@ -39,4 +39,4 @@ not for networked use (no TLS). See README, Known limitations.
 - Unused SQLAlchemy models (`server/models.py`) and the unused `sqlalchemy`, `aiosqlite`,
   `itsdangerous` and `python-multipart` dependencies.
 
-[0.1.0]: https://github.com/5aranx/ShadowGate/commits/main
+[0.1.0]: https://github.com/5aranx/ShadowGate/releases/tag/v0.1.0
