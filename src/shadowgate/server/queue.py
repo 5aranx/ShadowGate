@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
+
+from shadowgate.server.db import locked
 
 
 class CompletionOutcome(StrEnum):
@@ -26,10 +29,17 @@ class ClaimedJob:
 class SqlQueue:
     """Synchronous SQLite queue for correctness tests; the async wrapper is a
     thin coroutine around the same pattern. Atomicity comes from a single
-    UPDATE constrained to status='queued'."""
+    UPDATE constrained to status='queued'. A connection shared with other components
+    must be passed together with the lock that guards it."""
 
-    def __init__(self, path: str, conn: sqlite3.Connection | None = None) -> None:
+    def __init__(
+        self,
+        path: str,
+        conn: sqlite3.Connection | None = None,
+        lock: threading.RLock | None = None,
+    ) -> None:
         self.path = path
+        self._lock = lock or threading.RLock()
         if conn is not None:
             self._conn = conn
         else:
@@ -38,6 +48,7 @@ class SqlQueue:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._setup()
 
+    @locked
     def _setup(self) -> None:
         self._conn.executescript(
             """
@@ -53,6 +64,7 @@ class SqlQueue:
         )
         self._conn.commit()
 
+    @locked
     def enqueue(self, job_id: str, agent_id: str, action: str, params: dict[str, Any]) -> None:
         self._conn.execute(
             "INSERT INTO qjobs(id,agent_id,action,params,status) VALUES(?,?,?,?,'queued')",
@@ -60,6 +72,7 @@ class SqlQueue:
         )
         self._conn.commit()
 
+    @locked
     def claim_next(self, agent_id: str) -> ClaimedJob | None:
         cur = self._conn.execute(
             """
@@ -76,6 +89,7 @@ class SqlQueue:
             return None
         return ClaimedJob(id=row[0], action=row[1], params=json.loads(row[2]))
 
+    @locked
     def complete(
         self, job_id: str, *, agent_id: str, success: bool, data: dict[str, Any]
     ) -> CompletionOutcome:
@@ -96,6 +110,7 @@ class SqlQueue:
             return CompletionOutcome.DUPLICATE
         return CompletionOutcome.CONFLICT
 
+    @locked
     def stats(self) -> dict[str, int]:
         rows = self._conn.execute("SELECT status, COUNT(*) FROM qjobs GROUP BY status").fetchall()
         return {status: count for status, count in rows}

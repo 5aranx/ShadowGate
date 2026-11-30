@@ -17,7 +17,7 @@
 | Module | Responsibility |
 |---|---|
 | `server/app.py` | FastAPI surface: tokens, enroll, jobs, poll, result, runs, ui |
-| `server/store.py` | One WAL sqlite connection shared by agents, tokens, queue and runs (enrollment uses a short-lived dedicated connection). The shared connection is not yet safe under concurrent requests; see Queue concurrency. |
+| `server/store.py` | One WAL sqlite connection shared by agents, tokens, queue and runs (enrollment uses a short-lived dedicated connection). Access to it is serialized; see Queue concurrency. |
 | `server/queue.py` | Atomic per-row claim via `UPDATE … RETURNING`; completion is owner- and status-checked |
 | `server/runs.py` | DAG materialization, concurrency cap, compensation |
 | `server/audit.py` | Append-only SHA-256 hash chain; detects edited or reordered entries (limits below) |
@@ -42,11 +42,16 @@
 make multi-connection reads live. `tests/test_queue.py` runs 8 threads over 40
 jobs, each on its **own** connection, and asserts zero duplicate claims.
 
-The running server, however, shares **one** connection across FastAPI's request
-threads. Under concurrent agent polls this produces sqlite3 errors and HTTP 500s,
-can leave jobs `running` without delivering them, and can transiently reject a
-valid agent token with 401. Serializing or isolating connection use is planned
-work and is not implemented.
+The running server shares **one** connection across FastAPI's request threads.
+`Store`, `SqlQueue` and `RunEngine` hold one re-entrant lock (`server/db.py`) for
+every method that touches it, so each operation, including nested run-engine
+calls, runs alone. `tests/test_concurrency.py` drives 5 agents polling in
+parallel over HTTP and 20 threads on one store, and asserts no errors, no
+spurious 401s and no stranded jobs.
+
+Remaining limits: the lock is per process (run one server process), requests
+that touch the database are handled one at a time, and several operations still
+commit in more than one step, so a crash between steps is not rolled back.
 
 ## Plugin trust
 
@@ -64,5 +69,7 @@ line is detected (`tests/test_audit.py` covers the edit case).
 Known limits:
 - **Tail truncation is not detected.** Removing the newest line(s), or emptying
   the file, still verifies, because nothing anchors the head.
-- **Concurrent appends fork the chain.** `append` is not serialized, so
-  `verify=true` can report `false` without any tampering.
+- **Appends are serialized per process.** Reading the head and writing the
+  entry happen under one lock per file, so concurrent requests keep one chain.
+  Two processes writing the same file can still fork it. Each append still
+  re-reads the whole file (O(n)).

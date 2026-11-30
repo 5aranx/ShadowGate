@@ -397,6 +397,63 @@ def test_t2p_poller_raises_on_401():
         poller.poll_once(client)
 
 
+
+class _FlakyAuth(_Handler):
+    """Answers /agent/poll with ``status`` for the first ``failures`` calls."""
+
+    def __init__(self, failures: int, status: int = 401) -> None:
+        super().__init__()
+        self.failures = failures
+        self.status = status
+        self.poll_calls = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/agent/poll":
+            self.poll_calls += 1
+            if self.poll_calls <= self.failures:
+                self.requests.append(request)
+                return httpx.Response(self.status)
+        return super().__call__(request)
+
+
+def test_v1_poller_survives_transient_401():
+    handler = _FlakyAuth(failures=3)
+    handler.poll_mode = "job"
+    poller = Poller(_executor(), "http://server", agent_token="secret", retry_backoff=0)
+    client = poller.make_client(transport=httpx.MockTransport(handler))
+    assert [poller.poll_once(client) for _ in range(3)] == [False, False, False]
+    assert poller.poll_once(client) is True  # recovered; the job ran and was reported
+    assert handler.result_calls == 1
+
+
+def test_v1_poller_success_resets_the_401_budget():
+    handler = _FlakyAuth(failures=0)
+    poller = Poller(_executor(), "http://server", agent_token="secret", retry_backoff=0)
+    client = poller.make_client(transport=httpx.MockTransport(handler))
+    for _ in range(3):  # 3 x (3 rejections, then a success) never exceeds the budget
+        handler.failures, handler.poll_calls = 3, 0
+        for _ in range(4):
+            poller.poll_once(client)
+
+
+def test_v1_poller_stops_after_persistent_401():
+    handler = _FlakyAuth(failures=10**6)
+    poller = Poller(_executor(), "http://server", agent_token="secret",
+                    retry_backoff=0, auth_retries=2)
+    client = poller.make_client(transport=httpx.MockTransport(handler))
+    assert poller.poll_once(client) is False
+    assert poller.poll_once(client) is False
+    with pytest.raises(AgentAuthError):
+        poller.poll_once(client)
+
+
+def test_v1_poller_stops_immediately_on_403():
+    handler = _FlakyAuth(failures=1, status=403)
+    poller = Poller(_executor(), "http://server", agent_token="secret", retry_backoff=0)
+    client = poller.make_client(transport=httpx.MockTransport(handler))
+    with pytest.raises(AgentAuthError):
+        poller.poll_once(client)
+
 def test_t2p_poller_retries_result_after_500():
     handler = _Handler()
     handler.result_mode = "500"

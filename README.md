@@ -8,8 +8,8 @@ actions) against them, and review the results on an audit log and a read-only da
 > covert-channel, exfiltration, or evasion code anywhere in the tree.
 
 **Status: pre-release (0.1.0).**
-- The control server works for single-agent, loopback evaluation and is covered by tests.
-  Concurrent use is not reliable yet.
+- The control server works for loopback evaluation with several agents and is covered by
+  tests, including concurrent-load tests. Run a single server process.
 - The agent runs only as a Python library; the `shadowgate` command is not wired up yet.
 - Several known defects remain. See [Known limitations](#known-limitations) before using it
   beyond a single-host test setup.
@@ -231,13 +231,14 @@ behavior of `run.sh` (exercised with a stub `uv`, so nothing is installed or sta
 These are the user-visible issues found during verification. Fixes are planned but not
 yet implemented.
 
-**Not suitable for multi-agent or networked use yet**
-- **Concurrent requests:** the server shares one SQLite connection across request threads.
-  Concurrent agent polls can produce HTTP 500s, leave jobs marked `running` without
-  delivering them, and occasionally reject a *valid* agent token with 401. The `Poller`
-  stops permanently on 401.
-- **Audit log:** concurrent writes can break the hash chain, so `verify=true` reports
-  `false` with no tampering. Deleting the newest entries is not detected.
+**Not suitable for networked use yet**
+- **One server process only:** database and audit-log access are serialized with in-process
+  locks, so requests are safe under concurrency but handled one at a time. Two server
+  processes (for example `uvicorn --workers 2`) on the same files would fork the audit chain.
+- **Crash consistency:** some operations still commit in several steps. A crash or an
+  error between them (for example, the audit file failing to write after an enrollment
+  commit) can leave a job claimed but undelivered or a run that never advances.
+- **Audit log:** deleting the newest entries is not detected.
 - **Transport:** no TLS. Tokens travel in clear text; keep the server on loopback or behind
   a TLS-terminating proxy you control. mTLS is not implemented.
 - **Agent credentials:** they cannot be rotated or revoked, and agent tags cannot be changed

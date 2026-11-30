@@ -45,9 +45,7 @@ authorized to administer. It is designed to make unauthorized use hard.
 - **No obfuscation, no traffic hiding, no persistence mechanisms, no
   exfiltration channel.** Any PR introducing these is rejected.
 - Agents only ever pull work that names their own agent id (`claim_next(agent_id=…)`);
-  no cross-agent claim has been observed, including under concurrency. Under
-  concurrent requests a *valid* agent token can transiently be rejected with 401
-  (an availability issue, not an isolation one).
+  no cross-agent claim has been observed, including under concurrency.
 
 ## Failure modes
 
@@ -57,8 +55,8 @@ authorized to administer. It is designed to make unauthorized use hard.
 | Worker crash mid-job | Row stays `running`; operator surface for re-queue (future) |
 | Audit log edited or reordered | `verify_chain()` returns false |
 | Audit log truncated or emptied | **Not detected**: still returns true (nothing anchors the head) |
-| Concurrent audit writes (no tampering) | `verify_chain()` can return false; `append` is not serialized |
-| Concurrent HTTP requests | Shared sqlite connection is not thread-safe: HTTP 500s, jobs left `running` undelivered, occasional spurious 401 for a valid agent token |
+| Concurrent audit writes (no tampering) | Serialized per file within one process; a second process writing the same file can fork the chain |
+| Concurrent HTTP requests | Shared sqlite connection is serialized by one lock; the agent `Poller` retries a 401 up to 3 times with backoff and stops on persistent 401 or any 403 |
 | Compromised plugin package | Gate exists in `plugins/gate.py` but is not yet wired into an agent CLI |
 | Enrollment token reuse / re-enroll | Burned/expired/wrong-agent token → `403`; existing `agent_id` → `409` (token not burned) |
 

@@ -6,23 +6,30 @@ and enqueues its compensating steps.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
 from shadowgate.server.audit import AuditLog
+from shadowgate.server.db import locked
 from shadowgate.server.orchestrator import Runbook, Step, matches, topo_order
 from shadowgate.server.queue import SqlQueue
 
 
 class RunEngine:
-    def __init__(self, conn: sqlite3.Connection, queue: SqlQueue, audit: AuditLog) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, queue: SqlQueue, audit: AuditLog,
+        lock: threading.RLock | None = None,
+    ) -> None:
         self._conn = conn
+        self._lock = lock or threading.RLock()
         self.queue = queue
         self.audit = audit
         self._setup()
 
+    @locked
     def _setup(self) -> None:
         with closing(self._conn.cursor()) as cur:
             cur.executescript(
@@ -41,16 +48,19 @@ class RunEngine:
             )
         self._conn.commit()
 
+    @locked
     def register_runbook(self, runbook: Runbook, spec: str) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO runbooks(name,spec) VALUES(?,?)", (runbook.name, spec)
         )
         self._conn.commit()
 
+    @locked
     def get_runbook_spec(self, name: str) -> str | None:
         row = self._conn.execute("SELECT spec FROM runbooks WHERE name=?", (name,)).fetchone()
         return row[0] if row else None
 
+    @locked
     def start_run(self, runbook: Runbook, agents: list[dict[str, Any]]) -> str:
         run_id = str(uuid.uuid4())
         now = datetime.now(UTC).isoformat()
@@ -121,6 +131,7 @@ class RunEngine:
                               detail={"job_id": job_id, "action": step.action, "run": run_id})
         self._conn.commit()
 
+    @locked
     def on_job_result(self, job_id: str, ok: bool) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT run_id, step, agent_id FROM run_jobs WHERE job_id=?", (job_id,)
@@ -249,6 +260,7 @@ class RunEngine:
                                   detail={"job_id": job_id, "action": step.action, "run": run_id})
         self._conn.commit()
 
+    @locked
     def run_status(self, run_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT id,runbook,status FROM runs WHERE id=?", (run_id,)
@@ -260,6 +272,7 @@ class RunEngine:
         ).fetchall()
         return {"id": row[0], "runbook": row[1], "status": row[2], "steps": dict(steps)}
 
+    @locked
     def list_runs(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT id, runbook, status, created_at FROM runs ORDER BY created_at DESC"
