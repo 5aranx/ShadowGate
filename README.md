@@ -1,73 +1,280 @@
 # ShadowGate
 
-Authorized fleet agent-management platform. mTLS identity, an atomic job
-queue, a signed plugin architecture, DAG runbook orchestration, and a
-hash-chained audit log. Linux-first, Python 3.12+.
+ShadowGate is a control server for running audited jobs on Linux hosts you own and
+administer. Operators enroll agents, queue actions or runbooks (dependency graphs of
+actions) against them, and review the results on an audit log and a read-only dashboard.
 
-> This is an agent-management tool for hosts you own and administer. There is
-> no covert-channel, exfiltration, or evasion code anywhere in the tree.
+> This is an agent-management tool for hosts you own and administer. There is no
+> covert-channel, exfiltration, or evasion code anywhere in the tree.
 
-## Features
+**Status: pre-release (0.1.0).**
+- The control server works for single-agent, loopback evaluation and is covered by tests.
+  Concurrent use is not reliable yet.
+- The agent runs only as a Python library; the `shadowgate` command is not wired up yet.
+- Several known defects remain. See [Known limitations](#known-limitations) before using it
+  beyond a single-host test setup.
 
-- **Agent identity** — one-time enrollment tokens, per-agent mTLS certs
-- **Atomic queue** — `UPDATE … RETURNING` exactly-once dispatch (SQLite WAL)
-- **Plugin system** — builtin actions plus ed25519-signed third-party plugins
-  loaded via `shadowgate.actions` entry points
-- **Runbooks** — YAML DAGs with cycle validation, fan-out, per-run concurrency
-  caps, and compensating steps on failure
-- **Audit** — append-only SHA-256 chain; any edit breaks verification
-- **Dashboard** — server-rendered Jinja2 + HTMX at `/ui`
+## What it does
 
-## Quickstart
+| Area | What exists today |
+|---|---|
+| **Operator API** | FastAPI server. Operator routes are protected by bearer tokens with three roles: `viewer` < `operator` < `admin`. The server refuses to start without a valid token configuration, unless it is explicitly in insecure dev mode. |
+| **Agent identity** | An admin mints a one-time enrollment token, which expires after 30 minutes and can optionally be bound to one agent id. The agent exchanges it once for a per-agent token. The server stores only the SHA-256 of that token. Agents send it in the `X-ShadowGate-Agent-Token` header. |
+| **Job ownership** | An agent can claim and complete only jobs assigned to its own id. A retried identical result is acknowledged as `duplicate`; a conflicting one is rejected. |
+| **Job queue** | SQLite (WAL mode). Each job is claimed with a single `UPDATE … RETURNING`. |
+| **Runbooks** | Sets of steps with dependencies, registered under a name (`unnamed` if omitted). Validation rejects cycles. Steps fan out to agents by tag, with a per-run concurrency cap and compensating steps on failure. |
+| **Audit log** | An append-only JSONL file. Each entry includes the SHA-256 of the previous one, so `GET /audit?verify=true` detects in-place edits. |
+| **Dashboard** | Server-rendered read-only pages at `/ui` (agents, job counts, runs). |
+| **Builtin actions** | `system_info`, `disk_health`, `file_fetch` (returns a byte count and a truncation flag, never file contents), `service_status` (`systemctl is-active`). |
+
+**Present in the code but not used at runtime yet:**
+- mTLS certificate helpers (`crypto/mtls.py`).
+- The ed25519 plugin-manifest gate for third-party plugins (`plugins/gate.py`).
+- The SQLAlchemy models (`server/models.py`).
+
+## Architecture
+
+```
+operator (curl / browser)                         agent (Python library)
+   │ Authorization: Bearer <token>                   │ X-ShadowGate-Agent-Token
+   │ or Basic (token as password)                    │ (plain HTTP; TLS not provided)
+   ▼                                                 ▼
+FastAPI app  (server/app.py, built by create_app factory)
+   ├── Store (server/store.py)       SQLite WAL: agents, enroll_tokens
+   │     ├── SqlQueue (server/queue.py)    qjobs: atomic claim, owner-checked completion
+   │     └── RunEngine (server/runs.py)    runbooks, runs, steps, compensation
+   ├── orchestrator.py                runbook parsing, validation, tag matching
+   ├── AuditLog (server/audit.py)     hash-chained JSONL file
+   └── Jinja2 templates (web/)        /ui pages
+
+agent/poll.py  Poller: poll → Executor (agent/executor.py) → builtin actions → post result
+```
+
+See [`docs/architecture.md`](docs/architecture.md) and
+[`docs/threat-model.md`](docs/threat-model.md).
+
+| Path | Contents |
+|---|---|
+| `src/shadowgate/server/` | app, store, queue, runs, orchestrator, audit (`models.py` is unused) |
+| `src/shadowgate/agent/` | executor, polling client (`Poller`) |
+| `src/shadowgate/plugins/` | `Action` protocol, registry, loader, gate, builtins |
+| `src/shadowgate/crypto/` | ed25519 manifest signing; mTLS CA helpers (unused) |
+| `src/shadowgate/cli/` | `shadowgate` entry point (placeholder) |
+| `src/shadowgate/web/templates/` | dashboard templates |
+| `docs/` | architecture, threat model |
+| `examples/runbooks/` | sample runbook (YAML) |
+| `tests/` | pytest suite |
+
+## Technologies
+
+- Python ≥ 3.12. Developed and tested on 3.13; CI runs 3.12.
+- FastAPI, Uvicorn, Pydantic v2 and pydantic-settings, Jinja2.
+- Standard-library `sqlite3`, which must link SQLite ≥ 3.35 for `RETURNING`.
+- `cryptography` (ed25519, X.509), PyYAML, httpx.
+- Tooling: [uv](https://docs.astral.sh/uv/), hatchling, pytest, ruff, mypy (strict).
+- All versions are pinned in `uv.lock`.
+
+## Prerequisites
+
+- Linux. `service_status` needs systemd.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs a suitable
+  Python if needed.
+- `curl` and `jq` for the examples below.
+
+## Installation
 
 ```bash
-uv sync --extra dev
-uv run pytest                 # 12 passing
-uv run ruff check src tests   # clean
-uv run mypy                   # strict, clean
-uv run uvicorn shadowgate.server.app:app --port 8080
+git clone https://github.com/5aranx/ShadowGate.git
+cd ShadowGate
+uv sync --frozen --extra dev     # creates .venv from uv.lock
 ```
 
-Then:
+## Configuration
+
+Settings are read from environment variables with the `SHADOWGATE_` prefix, or from a
+`.env` file in the working directory. Environment variables take precedence over `.env`.
+A `.env` file may contain **only** ShadowGate settings: any other key, even one without
+the prefix, makes startup fail with a validation error.
+
+| Variable | Default | Used for |
+|---|---|---|
+| `SHADOWGATE_API_TOKENS_JSON` | *(empty)* | **Required** unless insecure dev mode is on. JSON object mapping token → role, e.g. `{"<admin-token>":"admin","<viewer-token>":"viewer"}`. Roles: `viewer`, `operator`, `admin`. Tokens must be non-empty and contain no whitespace or `:`. The legacy name `SHADOWGATE_API_TOKENS` is also accepted. |
+| `SHADOWGATE_INSECURE_DEV` | `false` | `true` allows an empty token map. Operator routes are then **unauthenticated**, and `/docs` and `/openapi.json` are enabled. Agent routes still require agent tokens. Local development only. |
+| `SHADOWGATE_DB_PATH` | `shadowgate.db` | SQLite database. Relative to the working directory. |
+| `SHADOWGATE_AUDIT_LOG_PATH` | `.shadowgate/audit.log` | Audit log file. Relative to the working directory. |
+| `SHADOWGATE_DATA_DIR` | `.shadowgate` | Directory created at startup. It does **not** relocate the database or audit log. |
+| `SHADOWGATE_RATE_LIMIT_PER_MINUTE` | `60` | Per-source-IP, per-endpoint limit on `POST /tokens` and `POST /enroll`. Must be ≥ 1: `0` or a negative value rejects every request. Behind a reverse proxy, all clients share the proxy's IP. |
+
+`SHADOWGATE_HOST`, `SHADOWGATE_PORT`, `SHADOWGATE_ORG_KEY_PATH`, `SHADOWGATE_CA_KEY_PATH` and
+`SHADOWGATE_CA_CERT_PATH` exist in `config.py` but are **not used**. Pass the bind
+address and port to Uvicorn instead.
+
+Invalid token JSON, an unknown role, a malformed token, or an empty map without insecure
+dev mode makes startup fail with an error, before any files are created.
+
+## Running
+
+### Local development launcher
 
 ```bash
-TOKEN=$(curl -s -X POST localhost:8080/tokens | jq -r .token)
-curl -X POST localhost:8080/enroll -d "{\"agent_id\":\"a1\",\"token\":\"$TOKEN\",\"tags\":\"linux\"}" \
-  -H 'Content-Type: application/json'
-curl -X POST localhost:8080/jobs -d '{"agent_id":"a1","action":"system_info"}' \
-  -H 'Content-Type: application/json'
-open http://localhost:8080/ui
+./run.sh
 ```
 
-## Layout
+`run.sh` does the following:
+1. Syncs dependencies.
+2. Picks the operator tokens, highest precedence first:
+   1. `SHADOWGATE_API_TOKENS_JSON` or `SHADOWGATE_API_TOKENS` already set in your shell (names
+      are case-insensitive). An empty value is respected, and the server then refuses to start.
+   2. Either name defined in `./.env`. The server reads it itself; `run.sh` doesn't override it.
+   3. Otherwise, a built-in **development** map: `admin-token`, `op-token`, `view-token`.
+      These are public example values; never use them anywhere reachable by others.
+3. Starts the server on `127.0.0.1:8080` and prints which token source is in use.
 
-```
-src/shadowgate/
-  server/   app, store, queue, runs, orchestrator, audit
-  agent/    executor, long-poll client
-  plugins/  Action protocol, registry, loader, gate, builtins
-  crypto/   mTLS CA, ed25519 signing
-  cli/      `shadowgate` entry point
-  web/      templates + static
-docs/       architecture.md, threat-model.md
-examples/   runbooks/*.yaml
-tests/      queue concurrency, audit tamper, plugins, signing, runs
+`./run.sh --check` syncs dependencies and runs ruff, mypy and pytest. It exports no tokens.
+
+### Directly
+
+```bash
+export SHADOWGATE_API_TOKENS_JSON='{"<admin-token>":"admin","<operator-token>":"operator","<viewer-token>":"viewer"}'
+uv run uvicorn --factory shadowgate.server.app:create_app --host 127.0.0.1 --port 8080
 ```
 
-## Plugin example
+Replace the placeholders with long random values, e.g. `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
+
+### Walkthrough
+
+These examples use the `run.sh` development tokens:
+
+```bash
+# 1. admin mints a one-time enrollment token (optionally bound: -d '{"agent_id":"a1"}')
+TOKEN=$(curl -s -X POST localhost:8080/tokens -H 'Authorization: Bearer admin-token' | jq -r .token)
+
+# 2. the agent enrolls with it and receives its own token (returned once, stored hashed)
+AGENT_TOKEN=$(curl -s -X POST localhost:8080/enroll -H 'Content-Type: application/json' \
+  -d "{\"agent_id\":\"a1\",\"token\":\"$TOKEN\",\"tags\":\"linux\"}" | jq -r .agent_token)
+
+# 3. an operator queues a job for that agent
+JOB=$(curl -s -X POST localhost:8080/jobs -H 'Authorization: Bearer op-token' \
+  -H 'Content-Type: application/json' -d '{"agent_id":"a1","action":"system_info"}' | jq -r .job_id)
+
+# 4. the agent claims it and reports a result
+curl -s -X POST localhost:8080/agent/poll -H "X-ShadowGate-Agent-Token: $AGENT_TOKEN"
+curl -s -X POST localhost:8080/agent/result -H "X-ShadowGate-Agent-Token: $AGENT_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"job_id\":\"$JOB\",\"ok\":true}"
+
+# 5. a viewer checks state and the audit chain
+curl -s localhost:8080/jobs -H 'Authorization: Bearer view-token'
+curl -s 'localhost:8080/audit?verify=true' -H 'Authorization: Bearer view-token' | jq .verified
+```
+
+Dashboard: open `http://127.0.0.1:8080/ui`. The browser prompts for HTTP Basic credentials:
+any username, and a viewer, operator or admin token as the password.
+
+**Runbooks.** `POST /runbooks` takes JSON (admin). To submit the YAML example:
+
+```bash
+uv run python -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' \
+  examples/runbooks/disk-health-audit.yaml |
+  curl -s -X POST localhost:8080/runbooks -H 'Authorization: Bearer admin-token' \
+       -H 'Content-Type: application/json' -d @-
+curl -s -X POST localhost:8080/runs -H 'Authorization: Bearer op-token' \
+     -H 'Content-Type: application/json' -d '{"runbook":"disk-health-audit"}'
+```
+
+**Running an agent.** There is no CLI for this yet. From Python:
 
 ```python
-# inside your package, pyproject.toml:
-# [project.entry-points."shadowgate.actions"]
-# disk_health = "mypkg:DiskHealthAction"
+from shadowgate.agent.executor import Executor
+from shadowgate.agent.poll import Poller
+from shadowgate.plugins.base import Registry
+from shadowgate.plugins.loader import load_builtins
+
+registry = Registry()
+load_builtins(registry)
+Poller(Executor(registry, agent_id="a1"), "http://127.0.0.1:8080",
+       agent_token="<agent_token from /enroll>").run()
 ```
 
-Ship a `shadowgate_plugin.json` manifest signed with the org ed25519 key, and
-the gate will load it; otherwise it's dropped before import.
+### API summary
 
-## CI
+| Method and path | Auth |
+|---|---|
+| `GET /healthz`, `GET /` (redirects to `/ui`) | public |
+| `POST /enroll` | one-time enrollment token in the body |
+| `POST /agent/poll`, `POST /agent/result` | `X-ShadowGate-Agent-Token` |
+| `GET /agents`, `/jobs`, `/runs/{id}`, `/audit`, `/ui`, `/ui/agents`, `/ui/jobs`, `/ui/runs` | viewer |
+| `POST /jobs`, `POST /runs` | operator |
+| `POST /tokens`, `POST /runbooks` | admin |
 
-`.github/workflows/ci.yml` runs ruff, mypy --strict, and pytest on every push.
+Operator credentials can be sent as `Authorization: Bearer <token>` or as HTTP Basic with
+the token as the password.
+
+## Testing
+
+```bash
+uv run --frozen pytest -q             # full suite
+uv run --frozen ruff check src tests
+uv run --frozen mypy                  # strict
+./run.sh --check                      # uv sync --extra dev (not --frozen), then the same checks
+```
+
+CI (`.github/workflows/ci.yml`) runs ruff, mypy and pytest on every push and pull request.
+
+The suite is isolated from your configuration. Each test runs in its own temporary
+directory with all `SHADOWGATE_*` variables removed, so shell exports or a `.env` file
+don't change the results. `tests/test_env_precedence.py` pins the token precedence
+described under [Configuration](#configuration) and [Running](#running), including the
+behavior of `run.sh` (exercised with a stub `uv`, so nothing is installed or started).
+
+## Known limitations
+
+These are the user-visible issues found during verification. Fixes are planned but not
+yet implemented.
+
+**Not suitable for multi-agent or networked use yet**
+- **Concurrent requests:** the server shares one SQLite connection across request threads.
+  Concurrent agent polls can produce HTTP 500s, leave jobs marked `running` without
+  delivering them, and occasionally reject a *valid* agent token with 401. The `Poller`
+  stops permanently on 401.
+- **Audit log:** concurrent writes can break the hash chain, so `verify=true` reports
+  `false` with no tampering. Deleting the newest entries is not detected.
+- **Transport:** no TLS. Tokens travel in clear text; keep the server on loopback or behind
+  a TLS-terminating proxy you control. mTLS is not implemented.
+- **Agent credentials:** they cannot be rotated or revoked, and agent tags cannot be changed
+  after enrollment, except by editing the database.
+- **Enrollment edge cases:**
+  - If SQLite is busy, `POST /enroll` can return 500 after about 5 s. The enrollment token
+    is not consumed, and a retry succeeds.
+  - If the audit write fails just after an enrollment commits, the caller gets a 500 and
+    the one-time `agent_token` is lost.
+- **First start after upgrading:** with more than one Uvicorn worker, the first start
+  against a database created by an older version can fail in some workers with
+  `duplicate column name: secret_hash`. Restart and it succeeds.
+
+**Functional gaps**
+- **CLI:** `shadowgate server|agent|plugin` print a placeholder; there is no agent CLI.
+- **Job results:**
+  - The `data` payload a job reports is not stored.
+  - Jobs claimed by a crashed agent stay `running`.
+  - The `Poller` treats any 4xx other than 401/403 (including `408` and `429`) as final and
+    drops the result.
+  - If the server fails after marking a job finished, a retried result returns `duplicate`
+    and the runbook run does not advance.
+- **Runbook engine defects:**
+  - A dependent step can start before all of its dependency's targets finish.
+  - A failing compensation step re-queues itself repeatedly.
+  - A step that matches no agents leaves its run `running` forever.
+  - Malformed runbooks return HTTP 500.
+- **Not used:** third-party plugin loading and the signature gate.
+
+**Operational**
+- **Config:** see the unused settings above.
+- **Logging:** the application logs nothing of its own. Uvicorn still prints request and
+  error logs to the terminal.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ---
 
