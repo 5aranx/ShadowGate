@@ -31,7 +31,6 @@ actions) against them, and review the results on an audit log and a read-only da
 **Present in the code but not used at runtime yet:**
 - mTLS certificate helpers (`crypto/mtls.py`).
 - The ed25519 plugin-manifest gate for third-party plugins (`plugins/gate.py`).
-- The SQLAlchemy models (`server/models.py`).
 
 ## Architecture
 
@@ -56,7 +55,7 @@ See [`docs/architecture.md`](docs/architecture.md) and
 
 | Path | Contents |
 |---|---|
-| `src/shadowgate/server/` | app, store, queue, runs, orchestrator, audit (`models.py` is unused) |
+| `src/shadowgate/server/` | app, store, queue, runs, orchestrator, audit |
 | `src/shadowgate/agent/` | executor, polling client (`Poller`), credential file (`config.py`) |
 | `src/shadowgate/plugins/` | `Action` protocol, registry, loader, gate, builtins |
 | `src/shadowgate/crypto/` | ed25519 manifest signing; mTLS CA helpers (unused) |

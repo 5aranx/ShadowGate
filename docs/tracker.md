@@ -32,7 +32,7 @@ S1–S8 and C1–C9 and probes P1–P11.
 | T16 | Builtin action hardening | P2 | Med | Planned | none |
 | T17 | Documentation truth sweep | P2 | Med | Planned | after T10, T13, T14 |
 | T24 | Agent credential rotation / revocation (admin) | P2 | Med | Planned | M7 |
-| T18 | Remove dead `models.py` and unused dependencies | P3 | Low | Planned | none |
+| T18 | Remove dead `models.py` and unused dependencies | P3 | Low | **Done (§13)** | none |
 | T19 | Structured logging with secret redaction | P3 | Med | Planned | M7 |
 | T20 | Test infrastructure and reproducible CI | P3 | Med | Planned | none (conftest part pulled into M7) |
 | T21 | Dashboard asset cleanup (HTMX, static) | P3 | Low | Planned | T3 |
@@ -1085,7 +1085,7 @@ The change-set items also pass: probes 18/18 (§7), suite, ruff, mypy, docs.
 | B2 | Concurrent use is unreliable: stranded jobs and 500s (E1); valid agents get spurious 401, and the `Poller` stops (V1); the audit chain forks (E2) | Phase 4 §8 | **Resolved (§11)** for a single server process |
 | B3 | The documented check `./run.sh --check` fails 6 tests (V2); `run.sh` overrides `.env` tokens (V3) | Phase 4 §8; clean-copy test run | **Resolved (§10)** |
 | B4 | There is no runnable agent: the CLI subcommands are placeholders that exit 0 | Integration and test review | **Resolved (§12)** |
-| B5 | Package metadata is stale: `pyproject` description claims mTLS and signed plugins; no CHANGELOG; the version is defined twice; unused dependencies | Documentation review D8–D10/D17; dependency review | Owner-approved metadata change (and T18) |
+| B5 | Package metadata is stale: `pyproject` description claims mTLS and signed plugins; no CHANGELOG; the version is defined twice; unused dependencies | Documentation review D8–D10/D17; dependency review | **Resolved (§13)** |
 | B6 | The process docs are untracked and contain local or internal references | Architecture review; coordinator | **Resolved (§10):** sanitized, to be committed |
 
 ### Not blocking, documented
@@ -1108,7 +1108,7 @@ All user-visible items are listed in the README's Known limitations.
 | Scope | Assessment |
 |---|---|
 | Commit M7 to `main` as a reviewed milestone (not a release) | Reasonable once the owner decides B3 (or accepts it as documented) and B6. Security goals are verified, and CI-equivalent checks are green. |
-| Tagged pre-release / public publication | **Not ready**: B1, B3, B5 |
+| Tagged pre-release / public publication | Blockers B1–B6 resolved (§10–§13); tagging `v0.1.0` awaits the owner |
 | Multi-agent or networked deployment | Loopback multi-agent use works (B2, B4 resolved, §11–§12). Networked: **not ready**, no TLS (T14). |
 
 ## 10. Blocker 3 fix, license and documentation cleanup (2026-11-30)
@@ -1237,6 +1237,21 @@ and strict mypy clean. The README commands were also run live.
 - With the server down, `agent run` retries silently every interval; there is no logging.
 - No service unit, credential rotation or revocation (not yet planned as a task).
 
+## 13. B5: release metadata and T18 (2026-11-30)
+
+**Scope (owner-approved):** B5, which includes T18. N1 was not changed.
+
+| Item | Change |
+|---|---|
+| Stale description | `pyproject.toml` no longer claims mTLS or signed plugins; it describes what exists. |
+| Version defined twice | `pyproject.toml` reads it from `src/shadowgate/version.py` (`dynamic = ["version"]`, `[tool.hatch.version]`). |
+| No CHANGELOG | `CHANGELOG.md` (Keep a Changelog) with 0.1.0 marked Unreleased until tagged. |
+| Unused code and dependencies (T18) | Removed `server/models.py` (unused, conflicting schema) and `sqlalchemy`, `aiosqlite`, `itsdangerous`, `python-multipart`. `uv lock` only removed those packages and `greenlet`; no other version changed. |
+
+**Verification:** `./run.sh --check` passes, a clean frozen copy passes, and the built
+wheel and sdist carry version 0.1.0, the new description, and no removed dependencies
+(see the change log row).
+
 ## 6. Change log
 
 | Date | Change |
@@ -1249,3 +1264,4 @@ and strict mypy clean. The README commands were also run live.
 | 2026-11-30 | B3 fixed (test isolation, `run.sh` token precedence), 16 regression tests added (77 total), MIT LICENSE added, process docs sanitized; independent review clean (no Critical/High). N1 recorded (pre-existing `.env` strictness). Prepared for commit (§10). |
 | 2026-11-30 | B2 fixed for one server process (§11): shared-connection lock (E1, V1), per-file audit append lock (E2), Poller retries transient 401. 8 tests added (85 total); the 4 concurrency tests fail on the unfixed tree. T11 transaction boundaries and T12 anchoring/O(1) remain open. |
 | 2026-11-30 | T10 done (§12): `shadowgate server`, `agent enroll` (token via stdin, 0600 credential file), `agent run`, `plugin list`; `run.sh` uses the CLI. 25 tests incl. a real-process end-to-end test (110 total). B4 resolved. |
+| 2026-11-30 | B5 resolved with T18 (§13): accurate `pyproject` description, single-source version, CHANGELOG, removed `models.py` and 4 unused dependencies. 110 passed (repo and clean frozen copy); wheel metadata checked. All release blockers B1–B6 resolved; tagging awaits the owner. |
