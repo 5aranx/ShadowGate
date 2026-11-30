@@ -53,11 +53,18 @@ def _registry() -> Registry:
 
 def cmd_server(args: argparse.Namespace) -> int:
     import uvicorn
+    from pydantic import ValidationError
 
     from shadowgate.config import get_settings
     from shadowgate.server.app import create_app
 
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        for error in exc.errors():
+            name = ".".join(str(part) for part in error["loc"]) or "settings"
+            _err(f"invalid setting {name}: {error['msg']}")
+        return EXIT_CONFIG
     host = args.host or settings.host
     port = args.port if args.port is not None else settings.port
     try:

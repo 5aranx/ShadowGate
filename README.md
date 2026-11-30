@@ -93,8 +93,8 @@ uv sync --frozen --extra dev     # creates .venv from uv.lock
 
 Settings are read from environment variables with the `SHADOWGATE_` prefix, or from a
 `.env` file in the working directory. Environment variables take precedence over `.env`.
-A `.env` file may contain **only** ShadowGate settings: any other key, even one without
-the prefix, makes startup fail with a validation error.
+A `.env` file may also hold other programs' variables; they are ignored. An unknown
+`SHADOWGATE_*` key (usually a typo) is rejected: `shadowgate server` names it and exits 2.
 
 | Variable | Default | Used for |
 |---|---|---|

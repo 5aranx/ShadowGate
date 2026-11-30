@@ -5,6 +5,12 @@ All notable changes to ShadowGate are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). The version is defined once, in
 `src/shadowgate/version.py`.
 
+## [Unreleased]
+
+### Fixed
+- A `.env` file may hold other programs' variables; only unknown `SHADOWGATE_*` keys are
+  rejected, and `shadowgate server` reports them without a traceback.
+
 ## [0.1.0] - 2026-11-30
 
 First pre-release. Suitable for loopback evaluation with several agents on one host;

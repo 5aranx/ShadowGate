@@ -1186,7 +1186,7 @@ Not changed: adding PEP 639 `license-files` to `pyproject.toml`, since the build
 
 ### New observation (pre-existing; not fixed)
 
-**N1 · Low:** a `.env` file may contain only ShadowGate settings. Any other key, even without the `SHADOWGATE_` prefix (e.g. `UNRELATED_VAR=1`), makes `Settings` fail with `extra_forbidden`, so the server won't start. The baseline `b9f2183` behaves identically. It's documented in the README Configuration section. A fix (e.g. `extra="ignore"` in `SettingsConfigDict`) is a source change and needs approval.
+**N1 · Low:** a `.env` file may contain only ShadowGate settings. Any other key, even without the `SHADOWGATE_` prefix (e.g. `UNRELATED_VAR=1`), makes `Settings` fail with `extra_forbidden`, so the server won't start. The baseline `b9f2183` behaves identically. It's documented in the README Configuration section. **Resolved (§14):** keys without the `SHADOWGATE_` prefix are now ignored; unknown `SHADOWGATE_*` keys are still rejected.
 
 ## 11. Concurrency fix: T11 serialization, T12 append lock, Poller 401 (2026-11-30)
 

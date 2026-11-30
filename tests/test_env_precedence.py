@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from shadowgate.config import Settings
 from shadowgate.server.app import create_app
@@ -241,3 +242,33 @@ def test_suite_is_isolated_from_caller_token_configuration(tmp_path):
     )
     assert result.returncode == 0, result.stdout[-2000:]
     assert " passed" in result.stdout and " failed" not in result.stdout
+
+
+# --- N1: a shared .env may hold other programs' keys ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["OTHER_APP_KEY=1", "OLD_SHADOWGATE_API_TOKENS=x", "DATABASE_URL=postgres://x"],
+)
+def test_dotenv_keys_of_other_programs_are_ignored(monkeypatch, tmp_path, line):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(f"{line}\nSHADOWGATE_API_TOKENS_JSON='{DOTENV_JSON}'\n")
+    assert Settings().api_tokens_json == DOTENV_JSON
+
+
+@pytest.mark.parametrize("line", ["SHADOWGATE_TYPO_PORT=1", "SHADOWGATE_API_TOKENS_OLD=x"])
+def test_dotenv_unknown_shadowgate_key_is_still_rejected(monkeypatch, tmp_path, line):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(f"{line}\n")
+    with pytest.raises(ValidationError, match=r"extra_forbidden|Extra inputs"):
+        Settings()
+
+
+def test_server_reports_invalid_setting_without_traceback(monkeypatch, tmp_path, capsys):
+    from shadowgate.cli import main as cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("SHADOWGATE_TYPO_PORT=1\n")
+    assert cli.main(["server"]) == 2
+    assert "invalid setting shadowgate_typo_port" in capsys.readouterr().err
