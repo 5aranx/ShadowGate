@@ -187,7 +187,7 @@ def test_launcher_token_precedence(
     server_call = calls[-1]
     for name, value in env_extra.items():  # inherited by the server process unchanged
         monkeypatch.setenv(name, value)
-    assert server_call["ARGS"].startswith("run uvicorn --factory shadowgate.server.app:create_app")
+    assert server_call["ARGS"] == "run shadowgate server --host 127.0.0.1 --port 8080"
     if exported_json is not None:
         assert server_call["JSON"] == exported_json
     assert _effective_tokens(monkeypatch, project, server_call) == effective

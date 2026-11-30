@@ -3,8 +3,8 @@
 ```
             +-------------------+        HTTP + Agent Token   +-------------------+
  operator   |  shadowgate       |  <---------------------->   |  shadowgate agent |
- dashboard  |  server (FastAPI) |   (mTLS deferred to T14)    |  (library; CLI    |
-            |                   |                             |   not yet wired)  |
+ dashboard  |  server (FastAPI) |   (mTLS deferred to T14)    |  (CLI: enroll,    |
+            |                   |                             |   run; Poller)    |
             |  Store (sqlite)   |                             |   executor        |
             |   qjobs (WAL)     |                             |   builtins        |
             |  RunEngine        |                             +-------------------+

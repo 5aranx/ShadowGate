@@ -22,7 +22,7 @@ S1–S8 and C1–C9 and probes P1–P11.
 | T7 | Runbook schema validation → 400; strict selectors | P1 | Med | Planned | none (serialize with T8 on `app.py`) |
 | T8 | Per-run runbook spec snapshot | P1 | Med | Planned | T7 |
 | T9 | Result persistence, claim attempt and lease, re-queue | P1 | High | Planned | M7, T5 |
-| T10 | Working `shadowgate server` / `shadowgate agent` CLI | P1 | Med | Planned | M7 |
+| T10 | Working `shadowgate server` / `shadowgate agent` CLI | P1 | Med | **Done (§12)** | M7 |
 | T23 | Enqueue validation (target agent must exist) | P1 | Low | Planned | M7 |
 | T11 | Transaction boundaries and connection serialization | P2 | High | **Partly done (§11):** serialization done; transaction boundaries open | M7 |
 | T12 | Serialized, anchored, O(1) audit log | P2 | High | **Partly done (§11):** append lock done; anchoring and O(1) open | T11 |
@@ -1084,7 +1084,7 @@ The change-set items also pass: probes 18/18 (§7), suite, ruff, mypy, docs.
 | B1 | `pyproject.toml` declares MIT, but there is **no `LICENSE` file** | Documentation review D7 | **Resolved (§10):** MIT `LICENSE` added, `Copyright (c) 2026 5aranx` |
 | B2 | Concurrent use is unreliable: stranded jobs and 500s (E1); valid agents get spurious 401, and the `Poller` stops (V1); the audit chain forks (E2) | Phase 4 §8 | **Resolved (§11)** for a single server process |
 | B3 | The documented check `./run.sh --check` fails 6 tests (V2); `run.sh` overrides `.env` tokens (V3) | Phase 4 §8; clean-copy test run | **Resolved (§10)** |
-| B4 | There is no runnable agent: the CLI subcommands are placeholders that exit 0 | Integration and test review | T10 (approval) |
+| B4 | There is no runnable agent: the CLI subcommands are placeholders that exit 0 | Integration and test review | **Resolved (§12)** |
 | B5 | Package metadata is stale: `pyproject` description claims mTLS and signed plugins; no CHANGELOG; the version is defined twice; unused dependencies | Documentation review D8–D10/D17; dependency review | Owner-approved metadata change (and T18) |
 | B6 | The process docs are untracked and contain local or internal references | Architecture review; coordinator | **Resolved (§10):** sanitized, to be committed |
 
@@ -1109,7 +1109,7 @@ All user-visible items are listed in the README's Known limitations.
 |---|---|
 | Commit M7 to `main` as a reviewed milestone (not a release) | Reasonable once the owner decides B3 (or accepts it as documented) and B6. Security goals are verified, and CI-equivalent checks are green. |
 | Tagged pre-release / public publication | **Not ready**: B1, B3, B5 |
-| Multi-agent or networked deployment | **Not ready**: B4, plus no TLS (T14). B2 resolved for one server process (§11). |
+| Multi-agent or networked deployment | Loopback multi-agent use works (B2, B4 resolved, §11–§12). Networked: **not ready**, no TLS (T14). |
 
 ## 10. Blocker 3 fix, license and documentation cleanup (2026-11-30)
 
@@ -1214,6 +1214,29 @@ mypy clean, and the concurrency file passed 5 consecutive runs.
 - T12: tail truncation is undetected and appends are still O(n).
 - V5 (enrollment 500 when SQLite is busy) is unchanged.
 
+## 12. T10: working command line (2026-11-30)
+
+**Scope (owner-approved):** T10 as planned in §1. Third-party plugins stay unloaded
+until T13.
+
+| Command | Behavior |
+|---|---|
+| `shadowgate server [--host] [--port]` | Builds the app from validated settings and runs uvicorn. Invalid or missing operator tokens: message and exit 2. Non-loopback bind: warning (no TLS). `run.sh` now starts the server this way. |
+| `shadowgate agent enroll --server --agent-id [--tags] [--config]` | Reads the one-time token from stdin (hidden prompt on a TTY), never argv. Refuses an existing config file before contacting the server. Writes `{server_url, agent_id, agent_token}` with `O_EXCL` and mode 0600 (directory 0700). 403/409 → exit 3. |
+| `shadowgate agent run [--config] [--poll-interval]` | Refuses a missing, malformed or group/other-accessible config (exit 2). Builtin actions only. SIGTERM or Ctrl-C → exit 0; persistent credential rejection → exit 3. |
+| `shadowgate plugin list` | Lists the builtin actions. |
+| No or unknown subcommand | argparse usage error, exit 2 (was exit 0). |
+
+**Tests:** `tests/test_cli.py` (25), including an end-to-end test that runs `shadowgate
+server` and `shadowgate agent run` as real processes: enroll over stdin, queue a job, the
+agent completes it, the audit chain verifies, both stop on SIGTERM. Total 110 passed; ruff
+and strict mypy clean. The README commands were also run live.
+
+**Still open:**
+- The secret is lost if saving the config file fails after enrollment (same class as F2).
+- With the server down, `agent run` retries silently every interval; there is no logging.
+- No service unit, credential rotation or revocation (not yet planned as a task).
+
 ## 6. Change log
 
 | Date | Change |
@@ -1225,3 +1248,4 @@ mypy clean, and the concurrency file passed 5 consecutive runs.
 | 2026-11-30 | Phase 5 release readiness: **NOT READY** (§9). Docs only: README rewritten (all commands executed verbatim); architecture and threat-model corrected for the audit, concurrency and transport findings (documentation review recheck: all fixed). Clean frozen build green (61 ×3); V2 reproduced. Blockers B1–B6 await owner decisions. Nothing staged, committed, pushed or tagged. |
 | 2026-11-30 | B3 fixed (test isolation, `run.sh` token precedence), 16 regression tests added (77 total), MIT LICENSE added, process docs sanitized; independent review clean (no Critical/High). N1 recorded (pre-existing `.env` strictness). Prepared for commit (§10). |
 | 2026-11-30 | B2 fixed for one server process (§11): shared-connection lock (E1, V1), per-file audit append lock (E2), Poller retries transient 401. 8 tests added (85 total); the 4 concurrency tests fail on the unfixed tree. T11 transaction boundaries and T12 anchoring/O(1) remain open. |
+| 2026-11-30 | T10 done (§12): `shadowgate server`, `agent enroll` (token via stdin, 0600 credential file), `agent run`, `plugin list`; `run.sh` uses the CLI. 25 tests incl. a real-process end-to-end test (110 total). B4 resolved. |

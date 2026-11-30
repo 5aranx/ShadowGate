@@ -34,4 +34,4 @@ else
   echo "operator tokens: development defaults admin-token / op-token / view-token"
 fi
 echo "stop with Ctrl-C"
-exec uv run uvicorn --factory shadowgate.server.app:create_app --host 127.0.0.1 --port 8080
+exec uv run shadowgate server --host 127.0.0.1 --port 8080
