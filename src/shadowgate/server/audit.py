@@ -7,6 +7,10 @@ deletion.
 Appends are serialized per file: reading the head and writing the new entry happen under
 one lock, so concurrent writers cannot both chain onto the same predecessor. The lock is
 per process; run a single server process per audit file.
+
+When attached to the store's :class:`~shadowgate.server.db.Transaction`, entries appended
+inside a transaction are held back and written just before it commits (and dropped if
+it rolls back), so the log never records a change the database undid.
 """
 
 from __future__ import annotations
@@ -17,7 +21,10 @@ import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from shadowgate.server.db import Transaction
 
 GENESIS = "0" * 64
 
@@ -45,6 +52,12 @@ class AuditLog:
         if not self.path.exists():
             self.path.touch()
         self._append_lock = _lock_for(self.path)
+        self._tx: Transaction | None = None
+        self._pending: list[dict[str, Any]] = []
+
+    def attach(self, tx: Transaction) -> None:
+        """Defer appends made inside ``tx`` until it commits."""
+        self._tx = tx
 
     def _last_hash(self) -> str:
         last = GENESIS
@@ -56,20 +69,35 @@ class AuditLog:
 
     def append(
         self, event: str, actor: str, target: str, detail: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    ) -> None:
+        record: dict[str, Any] = {
+            "ts": datetime.now(UTC).isoformat(),
+            "event": event,
+            "actor": actor,
+            "target": target,
+            "detail": detail or {},
+        }
+        if self._tx is not None and self._tx.active:
+            if not self._pending:
+                self._tx.defer(self._flush, self._pending.clear)
+            self._pending.append(record)
+            return
+        self._write([record])
+
+    def _flush(self) -> None:
+        records, self._pending = self._pending, []
+        self._write(records)
+
+    def _write(self, records: list[dict[str, Any]]) -> None:
         with self._append_lock:
-            entry: dict[str, Any] = {
-                "ts": datetime.now(UTC).isoformat(),
-                "event": event,
-                "actor": actor,
-                "target": target,
-                "detail": detail or {},
-                "prev": self._last_hash(),
-            }
-            entry["hash"] = _digest(_canonical(entry))
+            prev = self._last_hash()
+            lines = []
+            for record in records:
+                entry = {**record, "prev": prev}
+                entry["hash"] = prev = _digest(_canonical(entry))
+                lines.append(json.dumps(entry) + "\n")
             with self.path.open("a") as f:
-                f.write(json.dumps(entry) + "\n")
-        return entry
+                f.write("".join(lines))
 
     def entries(self) -> list[dict[str, Any]]:
         with self._append_lock:  # never observe a half-written line

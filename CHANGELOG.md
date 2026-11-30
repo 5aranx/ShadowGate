@@ -8,6 +8,11 @@ All notable changes to ShadowGate are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Each request is now one database transaction. A failure part-way (audit write, run
+  engine, enqueue) rolls everything back: no job stuck `running` after a failed claim, no
+  enrollment whose credential nobody received, and a retried result after a server error
+  is recorded and advances the run instead of returning `duplicate`.
+- Audit entries are written just before the database commits and dropped on rollback.
 - A `.env` file may hold other programs' variables; only unknown `SHADOWGATE_*` keys are
   rejected, and `shadowgate server` reports them without a traceback.
 

@@ -162,34 +162,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         import uuid
 
         job_id = str(uuid.uuid4())
-        store.queue.enqueue(job_id, req.agent_id, req.action, req.params)
-        store.audit.append("job_enqueued", actor="operator", target=req.agent_id,
-                           detail={"job_id": job_id, "action": req.action})
+        with store.transaction():  # no queued job without its audit entry
+            store.queue.enqueue(job_id, req.agent_id, req.action, req.params)
+            store.audit.append("job_enqueued", actor="operator", target=req.agent_id,
+                               detail={"job_id": job_id, "action": req.action})
         return {"job_id": job_id, "status": "queued"}
 
     @app.post("/agent/poll")
     def agent_poll(agent_id: str = Depends(require_agent),
                    store: Store = Depends(get_store)) -> dict[str, Any]:
-        job = store.queue.claim_next(agent_id=agent_id)
-        if job is None:
-            return {"job": None}
-        store.audit.append("job_claimed", actor=agent_id, target=job.id,
-                           detail={"action": job.action})
+        with store.transaction():  # if the audit write fails, the job stays queued
+            job = store.queue.claim_next(agent_id=agent_id)
+            if job is None:
+                return {"job": None}
+            store.audit.append("job_claimed", actor=agent_id, target=job.id,
+                               detail={"action": job.action})
         return {"job": {"id": job.id, "action": job.action, "params": job.params}}
 
     @app.post("/agent/result")
     def agent_result(req: ResultRequest, agent_id: str = Depends(require_agent),
                      store: Store = Depends(get_store)) -> dict[str, str]:
-        outcome = store.queue.complete(req.job_id, agent_id=agent_id, success=req.ok, data=req.data)
+        # One unit: if the audit write or the run engine fails, the job stays `running`
+        # and the agent's retry is accepted, instead of returning `duplicate` forever.
+        with store.transaction():
+            outcome = store.queue.complete(
+                req.job_id, agent_id=agent_id, success=req.ok, data=req.data
+            )
+            if outcome == CompletionOutcome.ACCEPTED:
+                store.audit.append("job_completed", actor=agent_id, target=req.job_id,
+                                   detail={"ok": req.ok, "error": req.error})
+                store.engine.on_job_result(req.job_id, req.ok)
         if outcome == CompletionOutcome.NOT_FOUND:
             raise HTTPException(status_code=404, detail="unknown job")
         if outcome == CompletionOutcome.CONFLICT:
             raise HTTPException(status_code=409, detail="job not in running state")
         if outcome == CompletionOutcome.DUPLICATE:
             return {"status": "duplicate"}
-        store.audit.append("job_completed", actor=agent_id, target=req.job_id,
-                           detail={"ok": req.ok, "error": req.error})
-        store.engine.on_job_result(req.job_id, req.ok)
         return {"status": "recorded"}
 
     @app.post("/runbooks", dependencies=[Depends(require_role("admin"))])

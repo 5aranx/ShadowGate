@@ -43,15 +43,20 @@ make multi-connection reads live. `tests/test_queue.py` runs 8 threads over 40
 jobs, each on its **own** connection, and asserts zero duplicate claims.
 
 The running server shares **one** connection across FastAPI's request threads.
-`Store`, `SqlQueue` and `RunEngine` hold one re-entrant lock (`server/db.py`) for
-every method that touches it, so each operation, including nested run-engine
-calls, runs alone. `tests/test_concurrency.py` drives 5 agents polling in
+`Store`, `SqlQueue` and `RunEngine` share one `Transaction` (`server/db.py`): a
+re-entrant lock that is also the unit of work. Every method that touches the
+connection runs inside it; nested calls join the outer unit, the outermost exit
+commits, and any exception rolls everything back. Endpoints that do several things
+(claim + audit, complete + audit + run engine, enqueue + audit) wrap them in
+`with store.transaction():`. Audit entries appended inside a transaction are held
+back and written just before the commit, and dropped on rollback, so the log and
+the database agree. `tests/test_transactions.py` injects a failure between each
+former commit point. `tests/test_concurrency.py` drives 5 agents polling in
 parallel over HTTP and 20 threads on one store, and asserts no errors, no
 spurious 401s and no stranded jobs.
 
-Remaining limits: the lock is per process (run one server process), requests
-that touch the database are handled one at a time, and several operations still
-commit in more than one step, so a crash between steps is not rolled back.
+Remaining limits: the lock is per process (run one server process), and requests
+that touch the database are handled one at a time.
 
 ## Plugin trust
 

@@ -242,9 +242,10 @@ yet implemented.
 - **One server process only:** database and audit-log access are serialized with in-process
   locks, so requests are safe under concurrency but handled one at a time. Two server
   processes (for example `uvicorn --workers 2`) on the same files would fork the audit chain.
-- **Crash consistency:** some operations still commit in several steps. A crash or an
-  error between them (for example, the audit file failing to write after an enrollment
-  commit) can leave a job claimed but undelivered or a run that never advances.
+- **Audit vs. database:** each request is one transaction, and its audit entries are written
+  just before the commit. If the audit write fails, nothing is committed. In the rare case
+  that the database commit itself fails after that, the log holds entries for a change
+  that did not happen.
 - **Audit log:** deleting the newest entries is not detected.
 - **Transport:** no TLS. Tokens travel in clear text; keep the server on loopback or behind
   a TLS-terminating proxy you control. mTLS is not implemented.
@@ -253,8 +254,6 @@ yet implemented.
 - **Enrollment edge cases:**
   - If SQLite is busy, `POST /enroll` can return 500 after about 5 s. The enrollment token
     is not consumed, and a retry succeeds.
-  - If the audit write fails just after an enrollment commits, the caller gets a 500 and
-    the one-time `agent_token` is lost.
 - **First start after upgrading:** with more than one Uvicorn worker, the first start
   against a database created by an older version can fail in some workers with
   `duplicate column name: secret_hash`. Restart and it succeeds.
@@ -267,8 +266,6 @@ yet implemented.
   - Jobs claimed by a crashed agent stay `running`.
   - The `Poller` treats any 4xx other than 401/403 (including `408` and `429`) as final and
     drops the result.
-  - If the server fails after marking a job finished, a retried result returns `duplicate`
-    and the runbook run does not advance.
 - **Runbook engine defects:**
   - A dependent step can start before all of its dependency's targets finish.
   - A failing compensation step re-queues itself repeatedly.
