@@ -8,8 +8,9 @@ actions) against them, and review the results on an audit log and a read-only da
 > covert-channel, exfiltration, or evasion code anywhere in the tree.
 
 **Status: pre-release (0.1.0).**
-- The control server works for loopback evaluation with several agents and is covered by
-  tests, including concurrent-load tests. Run a single server process.
+- The control server works with several agents, locally or across a network over its
+  built-in HTTPS (`shadowgate tls init`), and is covered by tests including concurrent
+  load and HTTPS end-to-end runs. Run a single server process.
 - `shadowgate server`, `shadowgate agent enroll` and `shadowgate agent run` work end to end
   (covered by a test that runs a real server and agent).
 - Several known defects remain. See [Known limitations](#known-limitations) before using it
@@ -35,9 +36,10 @@ actions) against them, and review the results on an audit log and a read-only da
 ## Architecture
 
 ```
-operator (curl / browser)                         agent (Python library)
+operator (curl / browser)                         agent (`shadowgate agent run`)
    │ Authorization: Bearer <token>                   │ X-ShadowGate-Agent-Token
-   │ or Basic (token as password)                    │ (plain HTTP; TLS not provided)
+   │ or Basic (token as password)                    │ HTTPS, server CA pinned at enrollment
+   │                                                 │ (plain HTTP only to loopback)
    ▼                                                 ▼
 FastAPI app  (server/app.py, built by create_app factory)
    ├── Store (server/store.py)       SQLite WAL: agents, enroll_tokens
@@ -58,7 +60,7 @@ See [`docs/architecture.md`](docs/architecture.md) and
 | `src/shadowgate/server/` | app, store, queue, runs, orchestrator, audit |
 | `src/shadowgate/agent/` | executor, polling client (`Poller`), credential file (`config.py`) |
 | `src/shadowgate/plugins/` | `Action` protocol, registry, loader, gate, builtins |
-| `src/shadowgate/crypto/` | ed25519 manifest signing; mTLS CA helpers (unused) |
+| `src/shadowgate/crypto/` | TLS CA and server certificates (`tls.py`); ed25519 manifest signing; mTLS helpers (unused) |
 | `src/shadowgate/cli/` | `shadowgate` command: `server`, `agent enroll`, `agent run`, `plugin list` |
 | `src/shadowgate/web/templates/` | dashboard templates |
 | `docs/` | architecture, threat model |
@@ -104,10 +106,11 @@ A `.env` file may also hold other programs' variables; they are ignored. An unkn
 | `SHADOWGATE_AUDIT_LOG_PATH` | `.shadowgate/audit.log` | Audit log file. Relative to the working directory. |
 | `SHADOWGATE_DATA_DIR` | `.shadowgate` | Directory created at startup. It does **not** relocate the database or audit log. |
 | `SHADOWGATE_RATE_LIMIT_PER_MINUTE` | `60` | Per-source-IP, per-endpoint limit on `POST /tokens` and `POST /enroll`. Must be ≥ 1: `0` or a negative value rejects every request. Behind a reverse proxy, all clients share the proxy's IP. |
+| `SHADOWGATE_HOST`, `SHADOWGATE_PORT` | `127.0.0.1`, `8080` | Bind address for `shadowgate server` (`--host`/`--port` override them). |
+| `SHADOWGATE_TLS_CERT_PATH`, `SHADOWGATE_TLS_KEY_PATH` | *(empty)* | Serve HTTPS with this certificate and key (`--tls-cert`/`--tls-key` override them). The key must be mode 600. |
 
-`SHADOWGATE_HOST`, `SHADOWGATE_PORT`, `SHADOWGATE_ORG_KEY_PATH`, `SHADOWGATE_CA_KEY_PATH` and
-`SHADOWGATE_CA_CERT_PATH` exist in `config.py` but are **not used**. Pass the bind
-address and port to Uvicorn instead.
+`SHADOWGATE_ORG_KEY_PATH`, `SHADOWGATE_CA_KEY_PATH` and `SHADOWGATE_CA_CERT_PATH` exist in
+`config.py` but are **not used**.
 
 Invalid token JSON, an unknown role, a malformed token, or an empty map without insecure
 dev mode makes startup fail with an error, before any files are created.
@@ -139,8 +142,25 @@ export SHADOWGATE_API_TOKENS_JSON='{"<admin-token>":"admin","<operator-token>":"
 uv run shadowgate server            # --host/--port, default 127.0.0.1:8080
 ```
 
-Without operator tokens the server refuses to start (exit code 2). Binding to a
-non-loopback address prints a warning, because there is no TLS.
+Without operator tokens the server refuses to start (exit code 2).
+
+### Over a network (HTTPS)
+
+```bash
+uv run shadowgate tls init --hostname gw.example --hostname 10.0.0.5   # once
+uv run shadowgate server --host 0.0.0.0 --port 8443 \
+    --tls-cert .shadowgate/tls/server.crt --tls-key .shadowgate/tls/server.key
+```
+
+`tls init` creates a private CA and a server certificate for the names agents will use
+(`localhost` and `127.0.0.1` are always included), with private keys at mode 600; it never
+overwrites files. Copy `ca.crt` to agent hosts and enroll with
+`--server https://gw.example:8443 --ca-file ca.crt`: the agent pins that CA in its
+credential file. A certificate from a public CA works too; then omit `--ca-file`.
+
+The server refuses a non-loopback bind without TLS. `--allow-plaintext` overrides that for
+a TLS-terminating proxy on a trusted network. Agents refuse plain `http://` to anything but
+loopback, and stop with exit code 2 if the server's certificate fails verification.
 
 Replace the placeholders with long random values, e.g. `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
 
@@ -249,8 +269,9 @@ yet implemented.
 - **Audit log:** the anchor sits next to the log, so someone who can rewrite both files
   consistently (or delete the anchor and restart the server) is not detected. Copy
   `verification` output or the anchor off the host if that matters.
-- **Transport:** no TLS. Tokens travel in clear text; keep the server on loopback or behind
-  a TLS-terminating proxy you control. mTLS is not implemented.
+- **Transport:** HTTPS is built in, but agents authenticate with a bearer token, not a client
+  certificate (no mTLS). There is no certificate rotation or revocation; `tls init` server
+  certificates last 397 days. Operators' own clients (`curl`, browser) must trust the CA.
 - **Agent credentials:** they cannot be rotated or revoked, and agent tags cannot be changed
   after enrollment, except by editing the database.
 - **Enrollment edge cases:**

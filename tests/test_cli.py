@@ -79,7 +79,7 @@ def test_server_starts_with_settings(monkeypatch, tmp_path, fake_uvicorn):
 
 def test_server_flags_override_settings(monkeypatch, tmp_path, fake_uvicorn, capsys):
     _server_env(monkeypatch, tmp_path, TOKENS)
-    assert cli.main(["server", "--host", "0.0.0.0", "--port", "9999"]) == 0
+    assert cli.main(["server", "--host", "0.0.0.0", "--port", "9999", "--allow-plaintext"]) == 0
     assert (fake_uvicorn[0]["host"], fake_uvicorn[0]["port"]) == ("0.0.0.0", 9999)
     assert "without TLS" in capsys.readouterr().err
 
@@ -113,7 +113,8 @@ def test_config_written_owner_only_and_never_overwritten(tmp_path):
         (None, 0o600, "not found"),
         ('{"server_url":"http://h","agent_id":"a1","agent_token":"t"}', 0o644, "other users"),
         ("not json", 0o600, "not valid JSON"),
-        ('{"server_url":"http://h","agent_id":"a1"}', 0o600, "exactly"),
+        ('{"server_url":"http://h","agent_id":"a1"}', 0o600, "must contain"),
+        ('{"server_url":"http://h","agent_id":"a1","agent_token":"t"}', 0o600, "plain HTTP"),
         ('{"server_url":"ftp://h","agent_id":"a1","agent_token":"t"}', 0o600, "http"),
         ('{"server_url":"http://h","agent_id":"a1","agent_token":" "}', 0o600, "agent_token"),
     ],
@@ -172,7 +173,8 @@ def enroll_via(monkeypatch, rbac_client):
     """Route the CLI's enrollment request into the test app and feed stdin."""
     sent: list[dict[str, Any]] = []
 
-    def fake_post(url: str, *, json: dict[str, Any], timeout: float) -> httpx.Response:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: float,
+                  verify: Any) -> httpx.Response:
         assert url == "http://127.0.0.1:8080/enroll"
         sent.append(json)
         return rbac_client.post("/enroll", json=json)

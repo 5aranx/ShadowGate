@@ -50,6 +50,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SHADOWGATE_API_TOKENS_JSON", "SHADOWGATE_API_TOKENS"),
     )
     rate_limit_per_minute: int = 60
+    tls_cert_path: str = ""
+    tls_key_path: str = ""
 
     @classmethod
     def settings_customise_sources(

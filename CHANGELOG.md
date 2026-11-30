@@ -13,7 +13,14 @@ All notable changes to ShadowGate are recorded here. The format follows
   count, error). Tampering found while writing is recorded as `audit_anchor_mismatch` and
   the old anchor is kept.
 
+- Built-in HTTPS: `shadowgate tls init` (private CA + server certificate),
+  `shadowgate server --tls-cert/--tls-key`, and `agent enroll --ca-file`, which pins the
+  CA in the agent's credential file.
+
 ### Changed
+- The server refuses a non-loopback bind without TLS (`--allow-plaintext` overrides), and
+  agents refuse plain HTTP to non-loopback hosts. An agent stops (exit 2) when the server
+  certificate fails verification instead of retrying forever.
 - Audit appends are O(1) instead of re-reading the whole log.
 
 ### Fixed

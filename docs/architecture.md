@@ -3,7 +3,7 @@
 ```
             +-------------------+        HTTP + Agent Token   +-------------------+
  operator   |  shadowgate       |  <---------------------->   |  shadowgate agent |
- dashboard  |  server (FastAPI) |   (mTLS deferred to T14)    |  (CLI: enroll,    |
+ dashboard  |  server (FastAPI) |  HTTPS, server CA pinned    |  (CLI: enroll,    |
             |                   |                             |   run; Poller)    |
             |  Store (sqlite)   |                             |   executor        |
             |   qjobs (WAL)     |                             |   builtins        |
@@ -29,7 +29,7 @@
 
 ## Data flow
 
-1. Operator mints a one-time enrollment token (`POST /tokens`, optionally bound to an `agent_id`) → agent burns it once (`POST /enroll`) → `agents` stores `secret_hash` (SHA-256) and returns a one-time `agent_token`. (mTLS cert issuance/pinning is not yet implemented; deferred to T14.)
+1. Operator mints a one-time enrollment token (`POST /tokens`, optionally bound to an `agent_id`) → agent burns it once (`POST /enroll`) → `agents` stores `secret_hash` (SHA-256) and returns a one-time `agent_token`. (Transport: server-side TLS, with the server CA pinned in the agent's credential file; agents do not use client certificates.)
 2. Operator enqueues a job (`POST /jobs`) or starts a runbook (`POST /runs`).
 3. Agent short-polls `POST /agent/poll` with `X-ShadowGate-Agent-Token` (long-poll is not yet implemented); server authenticates the agent and claims that agent's next queued job atomically (`claim_next(agent_id=...)`).
 4. Agent executes the action (builtins; signed third-party plugin registry is not yet wired into an agent CLI) and posts `POST /agent/result` with `X-ShadowGate-Agent-Token`; server enforces job ownership (`id`, `agent_id`, `status='running'`).

@@ -16,7 +16,8 @@ authorized to administer. It is designed to make unauthorized use hard.
   issues a random per-agent token (`agent_token`) once and stores only its
   SHA-256 hash (`secret_hash`). `/agent/poll` and `/agent/result` require
   `X-ShadowGate-Agent-Token` and derive `agent_id` from that credential.
-  *Note: mTLS (`crypto/mtls.py`) is not yet implemented/wired (deferred to T14).*
+  Agents do not present client certificates (no mTLS); the transport is protected by
+  server-side TLS with the server CA pinned in the agent's credential file.
 - **Re-enrollment:** Re-enrolling an existing `agent_id` is rejected with `409`
   (unless reclaiming a legacy row with no `secret_hash` using an
   `agent_id`-bound token, which preserves its existing tags).
@@ -32,9 +33,13 @@ authorized to administer. It is designed to make unauthorized use hard.
   which leaves operator routes unauthenticated. `/tokens` and `/enroll` are
   rate-limited per source IP and per endpoint (behind a reverse proxy, all
   clients share the proxy's IP).
-- **Transport:** there is no TLS. Bearer, Basic and agent credentials travel in
-  clear text on every request. Bind to loopback, or terminate TLS in a proxy you
-  control; do not expose `/ui` or the API beyond a trusted network.
+- **Transport:** `shadowgate server --tls-cert/--tls-key` serves HTTPS, and the
+  server refuses a non-loopback bind without it (unless `--allow-plaintext`, for a
+  TLS proxy). Agents refuse plain HTTP to non-loopback hosts and verify the server
+  against the CA pinned at enrollment (or the system trust store), so a network
+  attacker cannot read or replay credentials. Not covered: client certificates
+  (mTLS), certificate rotation and revocation, and theft of the server key or the
+  CA key (which `tls init` leaves next to the server; move it off the host).
 - **Plugin gate:** `plugins/gate.py` and `crypto/signing.py` exist, but
   third-party plugin verification is not yet wired into an agent CLI.
 

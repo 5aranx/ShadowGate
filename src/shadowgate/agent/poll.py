@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ssl
 import time
 
 import httpx
@@ -11,11 +12,15 @@ class AgentAuthError(Exception):
     """The server kept rejecting the agent credential."""
 
 
+class AgentTLSError(Exception):
+    """The server's TLS certificate failed verification; retrying will not help."""
+
+
 class Poller:
     def __init__(
         self, executor: Executor, server_url: str, *, agent_token: str,
         poll_interval: float = 1.0, result_retries: int = 3, retry_backoff: float = 1.0,
-        auth_retries: int = 3,
+        auth_retries: int = 3, verify: ssl.SSLContext | bool = True,
     ) -> None:
         self.executor = executor
         self.server_url = server_url.rstrip("/")
@@ -24,12 +29,13 @@ class Poller:
         self.result_retries = result_retries
         self.retry_backoff = retry_backoff
         self.auth_retries = auth_retries
+        self.verify = verify
         self._auth_failures = 0
         self._pending: dict[str, object] | None = None
 
     def make_client(self, transport: httpx.BaseTransport | None = None) -> httpx.Client:
         return httpx.Client(headers={"X-ShadowGate-Agent-Token": self.agent_token},
-                            transport=transport)
+                            transport=transport, verify=self.verify)
 
     def _check_auth(self, response: httpx.Response) -> bool:
         """Return False for a rejected credential, raising once rejections persist.
@@ -95,5 +101,18 @@ class Poller:
                 try:
                     if not self.poll_once(client):
                         time.sleep(self.poll_interval)
+                except httpx.ConnectError as exc:
+                    if _is_certificate_failure(exc):
+                        raise AgentTLSError(str(exc)) from exc
+                    time.sleep(self.poll_interval)
                 except (httpx.HTTPError, ValueError):
                     time.sleep(self.poll_interval)
+
+
+def _is_certificate_failure(exc: BaseException) -> bool:
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, ssl.SSLCertVerificationError):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
