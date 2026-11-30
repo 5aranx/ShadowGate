@@ -10,7 +10,8 @@ actions) against them, and review the results on an audit log and a read-only da
 **Status: pre-release (0.1.0).**
 - The control server works for loopback evaluation with several agents and is covered by
   tests, including concurrent-load tests. Run a single server process.
-- The agent runs only as a Python library; the `shadowgate` command is not wired up yet.
+- `shadowgate server`, `shadowgate agent enroll` and `shadowgate agent run` work end to end
+  (covered by a test that runs a real server and agent).
 - Several known defects remain. See [Known limitations](#known-limitations) before using it
   beyond a single-host test setup.
 
@@ -56,10 +57,10 @@ See [`docs/architecture.md`](docs/architecture.md) and
 | Path | Contents |
 |---|---|
 | `src/shadowgate/server/` | app, store, queue, runs, orchestrator, audit (`models.py` is unused) |
-| `src/shadowgate/agent/` | executor, polling client (`Poller`) |
+| `src/shadowgate/agent/` | executor, polling client (`Poller`), credential file (`config.py`) |
 | `src/shadowgate/plugins/` | `Action` protocol, registry, loader, gate, builtins |
 | `src/shadowgate/crypto/` | ed25519 manifest signing; mTLS CA helpers (unused) |
-| `src/shadowgate/cli/` | `shadowgate` entry point (placeholder) |
+| `src/shadowgate/cli/` | `shadowgate` command: `server`, `agent enroll`, `agent run`, `plugin list` |
 | `src/shadowgate/web/templates/` | dashboard templates |
 | `docs/` | architecture, threat model |
 | `examples/runbooks/` | sample runbook (YAML) |
@@ -136,8 +137,11 @@ dev mode makes startup fail with an error, before any files are created.
 
 ```bash
 export SHADOWGATE_API_TOKENS_JSON='{"<admin-token>":"admin","<operator-token>":"operator","<viewer-token>":"viewer"}'
-uv run uvicorn --factory shadowgate.server.app:create_app --host 127.0.0.1 --port 8080
+uv run shadowgate server            # --host/--port, default 127.0.0.1:8080
 ```
+
+Without operator tokens the server refuses to start (exit code 2). Binding to a
+non-loopback address prints a warning, because there is no TLS.
 
 Replace the placeholders with long random values, e.g. `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
 
@@ -181,19 +185,23 @@ curl -s -X POST localhost:8080/runs -H 'Authorization: Bearer op-token' \
      -H 'Content-Type: application/json' -d '{"runbook":"disk-health-audit"}'
 ```
 
-**Running an agent.** There is no CLI for this yet. From Python:
+**Running an agent.** Enroll once, then run. The one-time token is read from stdin (or a
+hidden prompt), never from the command line, and the agent credential is saved to a file
+only you can read (mode 600; default `~/.config/shadowgate/agent.json`):
 
-```python
-from shadowgate.agent.executor import Executor
-from shadowgate.agent.poll import Poller
-from shadowgate.plugins.base import Registry
-from shadowgate.plugins.loader import load_builtins
+```bash
+curl -s -X POST localhost:8080/tokens -H 'Authorization: Bearer admin-token' \
+     -H 'Content-Type: application/json' -d '{"agent_id":"a2"}' | jq -r .token |
+  uv run shadowgate agent enroll --server http://127.0.0.1:8080 --agent-id a2 --tags role=web
 
-registry = Registry()
-load_builtins(registry)
-Poller(Executor(registry, agent_id="a1"), "http://127.0.0.1:8080",
-       agent_token="<agent_token from /enroll>").run()
+uv run shadowgate agent run          # polls every second; Ctrl-C or SIGTERM stops it
+uv run shadowgate plugin list        # the actions this agent can run (builtins only)
 ```
+
+`agent enroll` refuses to overwrite an existing credential file, and `agent run` refuses
+one that other users can read. Exit codes: `0` success, `1` server unreachable or other
+failure, `2` usage or configuration error, `3` credential rejected (re-enroll). A transient
+`401` is retried 3 times before the agent stops.
 
 ### API summary
 
@@ -253,7 +261,8 @@ yet implemented.
   `duplicate column name: secret_hash`. Restart and it succeeds.
 
 **Functional gaps**
-- **CLI:** `shadowgate server|agent|plugin` print a placeholder; there is no agent CLI.
+- **Agent CLI:** loads builtin actions only (no third-party plugins until verification is
+  wired, T13); there is no service unit or credential rotation.
 - **Job results:**
   - The `data` payload a job reports is not stored.
   - Jobs claimed by a crashed agent stay `running`.
