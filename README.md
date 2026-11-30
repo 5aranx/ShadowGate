@@ -1,5 +1,10 @@
 # ShadowGate
 
+[![CI](https://github.com/5aranx/ShadowGate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/5aranx/ShadowGate/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/tag/5aranx/ShadowGate?label=release)](https://github.com/5aranx/ShadowGate/releases/tag/v0.1.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)
+
 ShadowGate is a control server for running audited jobs on Linux hosts you own and
 administer. Operators enroll agents, queue actions or runbooks (dependency graphs of
 actions) against them, and review the results on an audit log and a read-only dashboard.
@@ -116,6 +121,17 @@ Invalid token JSON, an unknown role, a malformed token, or an empty map without 
 dev mode makes startup fail with an error, before any files are created.
 
 ## Running
+
+### One-command demo
+
+```bash
+bash examples/demo.sh
+```
+
+In a temporary directory that is removed afterwards, the demo creates TLS certificates,
+starts the server over HTTPS with fresh random tokens, enrolls three agents, runs the
+example runbook on all of them, verifies the audit log, then deletes the newest audit entry
+to show the tamper check failing. It needs `curl` and `jq`, and CI runs it on every push.
 
 ### Local development launcher
 

@@ -5,6 +5,10 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -12,8 +16,10 @@ jobs:
           version: "0.12.22"
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: uv sync --extra dev
-      - run: uv run ruff check src tests
-      - run: uv run mypy
-      - run: uv run pytest -q
+          python-version: ${{ matrix.python }}
+      - run: uv sync --frozen --extra dev --python ${{ matrix.python }}
+      - run: uv run --frozen ruff check src tests
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest -q
+      - name: Demo
+        run: uv run --frozen bash examples/demo.sh

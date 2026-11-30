@@ -17,6 +17,9 @@ All notable changes to ShadowGate are recorded here. The format follows
   `shadowgate server --tls-cert/--tls-key`, and `agent enroll --ca-file`, which pins the
   CA in the agent's credential file.
 
+- `examples/demo.sh`: one-command end-to-end demo (HTTPS, three agents, a runbook run,
+  audit verification and a tamper check). CI runs it, on Python 3.12 and 3.13.
+
 ### Changed
 - The server refuses a non-loopback bind without TLS (`--allow-plaintext` overrides), and
   agents refuse plain HTTP to non-loopback hosts. An agent stops (exit 2) when the server

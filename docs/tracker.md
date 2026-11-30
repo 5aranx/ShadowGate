@@ -24,10 +24,10 @@ S1–S8 and C1–C9 and probes P1–P11.
 | T9 | Result persistence, claim attempt and lease, re-queue | P1 | High | Planned | M7, T5 |
 | T10 | Working `shadowgate server` / `shadowgate agent` CLI | P1 | Med | **Done (§12)** | M7 |
 | T23 | Enqueue validation (target agent must exist) | P1 | Low | Planned | M7 |
-| T11 | Transaction boundaries and connection serialization | P2 | High | **Partly done (§11):** serialization done; transaction boundaries open | M7 |
-| T12 | Serialized, anchored, O(1) audit log | P2 | High | **Partly done (§11):** append lock done; anchoring and O(1) open | T11 |
+| T11 | Transaction boundaries and connection serialization | P2 | High | **Done (§11, §14)** | M7 |
+| T12 | Serialized, anchored, O(1) audit log | P2 | High | **Done (§11, §14):** local anchor; signed/off-host checkpoints not done | T11 |
 | T13 | Artifact-bound, mandatory plugin verification | P2 | High | Planned | T10 |
-| T14 | Transport identity (TLS / mTLS) decision and implementation | P2 | Med | Planned: **owner decision** | M7 |
+| T14 | Transport identity (TLS / mTLS) decision and implementation | P2 | Med | **Done (§14):** owner chose built-in TLS; mTLS not done | M7 |
 | T15 | `data_dir` as base path; no CWD side effects | P2 | Med | Planned | T1 |
 | T16 | Builtin action hardening | P2 | Med | Planned | none |
 | T17 | Documentation truth sweep | P2 | Med | Planned | after T10, T13, T14 |
@@ -1252,6 +1252,28 @@ and strict mypy clean. The README commands were also run live.
 wheel and sdist carry version 0.1.0, the new description, and no removed dependencies
 (see the change log row).
 
+## 14. After 0.1.0: N1, T11, T12, T14, CI and demo (2026-11-30)
+
+**Scope (owner-approved):** N1; the rest of T11 and T12; T14 with **built-in TLS** (owner
+decision over mTLS and proxy-only); a CI badge and a demo script.
+
+| Item | Change | Tests (fail on the previous code) |
+|---|---|---|
+| **N1** | The `.env` source drops keys without the `SHADOWGATE_` prefix; unknown `SHADOWGATE_*` keys are still rejected; `shadowgate server` reports invalid settings without a traceback (exit 2). | 6 in `test_env_precedence.py` (4 failed before) |
+| **T11** | `Transaction` (`server/db.py`) is the shared lock and the unit of work: nested calls join, the outermost exit commits, any error (or a swallowed nested error) rolls back. No helper commits. `/jobs`, `/agent/poll`, `/agent/result` are one transaction each. Enrollment writes its audit entry before committing. Audit appends inside a transaction are written just before the commit and dropped on rollback. Fixes F2 and the engine gap. | 9 in `test_transactions.py` (all failed before) |
+| **T12** | `<log>.head` anchors count and head after every write; `verify()` reports entries, verified prefix, anchored count and the error (removed, rewritten, corrupt, missing anchor). A log changed behind the server's back gets an `audit_anchor_mismatch` entry on the next write, and the old anchor is kept. Head cached per file: O(1) appends. `/audit?verify=true` adds `verification`. | 12 in `test_audit.py` (all failed before) |
+| **T14** | `shadowgate tls init` (CA + server cert, EC P-256, keys 0600, no overwrite); `server --tls-cert/--tls-key` (or settings) with load and permission checks; non-loopback plaintext bind refused unless `--allow-plaintext`; `agent enroll --ca-file` pins the CA in the credential file; agents refuse plain HTTP to non-loopback hosts and stop (exit 2) on certificate failure. | 13 in `test_tls.py`, including an HTTPS end-to-end run with wrong-CA rejection |
+| **CI / demo** | CI installs from the lock file (`--frozen`), runs on Python 3.12 and 3.13, and runs `examples/demo.sh`; README badges (CI, release, license, Python). | demo run locally; CI runs on push |
+
+**Verification:** `./run.sh --check` gives 151 passed with ruff and strict mypy clean; the
+README HTTPS commands and the demo were run live.
+
+**Still open:**
+- No mTLS, certificate rotation or revocation; the CA key stays next to the server unless moved.
+- The audit anchor is local: rewriting both files, or deleting the anchor before a restart, is not detected.
+- If the database commit itself fails after the audit entries were written, the log holds entries for a change that did not happen (rare).
+- Locks are per process: run one server process.
+
 ## 6. Change log
 
 | Date | Change |
@@ -1266,3 +1288,4 @@ wheel and sdist carry version 0.1.0, the new description, and no removed depende
 | 2026-11-30 | T10 done (§12): `shadowgate server`, `agent enroll` (token via stdin, 0600 credential file), `agent run`, `plugin list`; `run.sh` uses the CLI. 25 tests incl. a real-process end-to-end test (110 total). B4 resolved. |
 | 2026-11-30 | B5 resolved with T18 (§13): accurate `pyproject` description, single-source version, CHANGELOG, removed `models.py` and 4 unused dependencies. 110 passed (repo and clean frozen copy); wheel metadata checked. All release blockers B1–B6 resolved; tagging awaits the owner. |
 | 2026-11-30 | `v0.1.0` tagged on `main` (owner-approved); CHANGELOG dated. |
+| 2026-11-30 | After 0.1.0 (§14): N1 fixed; T11 done (one transaction per request, audit at commit; F2 and engine gap fixed); T12 done (anchored head, verification detail, O(1) appends); T14 done (built-in TLS, CA pinning, plaintext refused off loopback); CI on 3.12/3.13 runs a new demo; README badges. 151 tests. |
