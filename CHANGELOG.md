@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to ShadowGate are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). The version is defined once, in
+`src/shadowgate/version.py`.
+
+## [0.1.0] - Unreleased
+
+First pre-release. Suitable for loopback evaluation with several agents on one host;
+not for networked use (no TLS). See README, Known limitations.
+
+### Added
+- Control server (FastAPI): agent enrollment with one-time tokens, a per-agent job queue
+  with exactly-once claim, job results, and a read-only dashboard at `/ui`.
+- Runbooks: dependency graphs of actions, fan-out by agent tag, a per-run concurrency cap,
+  and compensating steps on failure.
+- Hash-chained, append-only audit log with `GET /audit?verify=true`.
+- Operator access control: viewer, operator and admin tokens (Bearer, or HTTP Basic on
+  `/ui`). The server refuses to start without tokens unless insecure development mode is
+  set explicitly.
+- Agent identity: each enrolled agent receives its own secret (stored hashed) and can only
+  claim and complete its own jobs. Enrollment tokens can be bound to one agent id.
+- Command line: `shadowgate server`, `shadowgate agent enroll` (token read from stdin,
+  credential saved with mode 600), `shadowgate agent run`, `shadowgate plugin list`.
+- Builtin actions: `system_info`, `disk_health`, `file_fetch` (size only, never contents),
+  `service_status`.
+- `run.sh` launcher and `run.sh --check` (ruff, strict mypy, pytest).
+- MIT license.
+
+### Fixed
+- Concurrent requests no longer produce HTTP 500s, stranded jobs or spurious agent 401s,
+  and concurrent audit writes no longer fork the hash chain (single server process).
+- The agent retries a transient 401 before stopping.
+- The test suite no longer depends on the caller's environment or `.env`; `run.sh` no
+  longer overrides tokens configured in `.env`.
+
+### Removed
+- Unused SQLAlchemy models (`server/models.py`) and the unused `sqlalchemy`, `aiosqlite`,
+  `itsdangerous` and `python-multipart` dependencies.
+
+[0.1.0]: https://github.com/5aranx/ShadowGate/commits/main
