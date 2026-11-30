@@ -24,8 +24,8 @@ S1–S8 and C1–C9 and probes P1–P11.
 | T9 | Result persistence, claim attempt and lease, re-queue | P1 | High | Planned | M7, T5 |
 | T10 | Working `shadowgate server` / `shadowgate agent` CLI | P1 | Med | Planned | M7 |
 | T23 | Enqueue validation (target agent must exist) | P1 | Low | Planned | M7 |
-| T11 | Transaction boundaries and connection serialization | P2 | High | Planned | M7 |
-| T12 | Serialized, anchored, O(1) audit log | P2 | High | Planned | T11 |
+| T11 | Transaction boundaries and connection serialization | P2 | High | **Partly done (§11):** serialization done; transaction boundaries open | M7 |
+| T12 | Serialized, anchored, O(1) audit log | P2 | High | **Partly done (§11):** append lock done; anchoring and O(1) open | T11 |
 | T13 | Artifact-bound, mandatory plugin verification | P2 | High | Planned | T10 |
 | T14 | Transport identity (TLS / mTLS) decision and implementation | P2 | Med | Planned: **owner decision** | M7 |
 | T15 | `data_dir` as base path; no CWD side effects | P2 | Med | Planned | T1 |
@@ -1082,7 +1082,7 @@ The change-set items also pass: probes 18/18 (§7), suite, ruff, mypy, docs.
 | # | Blocker | Evidence | Needed |
 |---|---|---|---|
 | B1 | `pyproject.toml` declares MIT, but there is **no `LICENSE` file** | Documentation review D7 | **Resolved (§10):** MIT `LICENSE` added, `Copyright (c) 2026 5aranx` |
-| B2 | Concurrent use is unreliable: stranded jobs and 500s (E1); valid agents get spurious 401, and the `Poller` stops (V1); the audit chain forks (E2) | Phase 4 §8 | T11 connection serialization + T12 append lock + Poller 401 handling (approval) |
+| B2 | Concurrent use is unreliable: stranded jobs and 500s (E1); valid agents get spurious 401, and the `Poller` stops (V1); the audit chain forks (E2) | Phase 4 §8 | **Resolved (§11)** for a single server process |
 | B3 | The documented check `./run.sh --check` fails 6 tests (V2); `run.sh` overrides `.env` tokens (V3) | Phase 4 §8; clean-copy test run | **Resolved (§10)** |
 | B4 | There is no runnable agent: the CLI subcommands are placeholders that exit 0 | Integration and test review | T10 (approval) |
 | B5 | Package metadata is stale: `pyproject` description claims mTLS and signed plugins; no CHANGELOG; the version is defined twice; unused dependencies | Documentation review D8–D10/D17; dependency review | Owner-approved metadata change (and T18) |
@@ -1109,7 +1109,7 @@ All user-visible items are listed in the README's Known limitations.
 |---|---|
 | Commit M7 to `main` as a reviewed milestone (not a release) | Reasonable once the owner decides B3 (or accepts it as documented) and B6. Security goals are verified, and CI-equivalent checks are green. |
 | Tagged pre-release / public publication | **Not ready**: B1, B3, B5 |
-| Multi-agent or networked deployment | **Not ready**: B2, B4, plus no TLS (T14) |
+| Multi-agent or networked deployment | **Not ready**: B4, plus no TLS (T14). B2 resolved for one server process (§11). |
 
 ## 10. Blocker 3 fix, license and documentation cleanup (2026-11-30)
 
@@ -1188,6 +1188,32 @@ Not changed: adding PEP 639 `license-files` to `pyproject.toml`, since the build
 
 **N1 · Low:** a `.env` file may contain only ShadowGate settings. Any other key, even without the `SHADOWGATE_` prefix (e.g. `UNRELATED_VAR=1`), makes `Settings` fail with `extra_forbidden`, so the server won't start. The baseline `b9f2183` behaves identically. It's documented in the README Configuration section. A fix (e.g. `extra="ignore"` in `SettingsConfigDict`) is a source change and needs approval.
 
+## 11. Concurrency fix: T11 serialization, T12 append lock, Poller 401 (2026-11-30)
+
+**Scope (owner-approved):** the B2 remedy only: serialize the shared sqlite connection
+(T11 core), serialize audit appends (T12 lock), and make the Poller tolerate a transient
+401 (V1 defense in depth). Transaction boundaries, the audit head anchor and O(1)
+appends were not started.
+
+| Finding | Root cause | Fix |
+|---|---|---|
+| **E1** (500s, sqlite3 misuse errors, stranded jobs) | `Store`, `SqlQueue` and `RunEngine` used one `check_same_thread=False` connection from FastAPI's threadpool with no lock | `server/db.py`: a `@locked` decorator. The three classes share one `threading.RLock`, held by every method that touches the connection. It is re-entrant, so nested engine calls run as one unit. Enrollment keeps its own connection with `BEGIN IMMEDIATE`. |
+| **V1** (valid agent gets 401) | The credential lookup raced with other statements on the shared connection (E1) | Fixed by E1. Defense in depth: `Poller` retries a 401 up to `auth_retries` (default 3) consecutive times with linear backoff; any non-401 answer resets the count; 403 stops at once. |
+| **E2** (audit chain forks) | `append` read the head and wrote the entry without a lock | One lock per resolved file path (shared by every `AuditLog` on that file) around head-read + write; `entries()` reads under it too. |
+
+**Tests:** `tests/test_concurrency.py` (4) and 4 Poller tests in `tests/test_agent_auth.py`
+(`test_v1_*`). On the unfixed tree, all 4 concurrency tests failed: the HTTP test saw
+401, 404, 409 and 500 responses; the store and audit tests raised `InterfaceError` or
+forked the chain. After the fix: `./run.sh --check` gives 85 passed with ruff and strict
+mypy clean, and the concurrency file passed 5 consecutive runs.
+
+**Still open:**
+- The locks are per process. Run one server process; `--workers N` would fork the audit chain.
+- Database work is handled one request at a time (correct, not fast).
+- Multi-step commits remain (T11 transaction boundaries): F2 and the engine gap are unchanged.
+- T12: tail truncation is undetected and appends are still O(n).
+- V5 (enrollment 500 when SQLite is busy) is unchanged.
+
 ## 6. Change log
 
 | Date | Change |
@@ -1198,3 +1224,4 @@ Not changed: adding PEP 639 `license-files` to `pyproject.toml`, since the build
 | 2026-11-30 | Phase 4 verification of M7: **PASS WITH ISSUES** (§8). All §4 acceptance items pass; CI-equivalent clean-copy run passed; `run.sh --check` fails (V2). New: V1 (High: spurious 401 → agent stops), V2–V4 (Medium), V5–V12 (Low). Pre-existing E1 (shared connection: stranded jobs) and E2 (audit chain fork) reproduced on the baseline too; recommend promoting T11/T12. No source changed during verification; fixes await owner approval. |
 | 2026-11-30 | Phase 5 release readiness: **NOT READY** (§9). Docs only: README rewritten (all commands executed verbatim); architecture and threat-model corrected for the audit, concurrency and transport findings (documentation review recheck: all fixed). Clean frozen build green (61 ×3); V2 reproduced. Blockers B1–B6 await owner decisions. Nothing staged, committed, pushed or tagged. |
 | 2026-11-30 | B3 fixed (test isolation, `run.sh` token precedence), 16 regression tests added (77 total), MIT LICENSE added, process docs sanitized; independent review clean (no Critical/High). N1 recorded (pre-existing `.env` strictness). Prepared for commit (§10). |
+| 2026-11-30 | B2 fixed for one server process (§11): shared-connection lock (E1, V1), per-file audit append lock (E2), Poller retries transient 401. 8 tests added (85 total); the 4 concurrency tests fail on the unfixed tree. T11 transaction boundaries and T12 anchoring/O(1) remain open. |

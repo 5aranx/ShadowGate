@@ -8,13 +8,14 @@ from shadowgate.agent.executor import Executor
 
 
 class AgentAuthError(Exception):
-    """The server rejected the agent credential."""
+    """The server kept rejecting the agent credential."""
 
 
 class Poller:
     def __init__(
         self, executor: Executor, server_url: str, *, agent_token: str,
         poll_interval: float = 1.0, result_retries: int = 3, retry_backoff: float = 1.0,
+        auth_retries: int = 3,
     ) -> None:
         self.executor = executor
         self.server_url = server_url.rstrip("/")
@@ -22,11 +23,30 @@ class Poller:
         self.poll_interval = poll_interval
         self.result_retries = result_retries
         self.retry_backoff = retry_backoff
+        self.auth_retries = auth_retries
+        self._auth_failures = 0
         self._pending: dict[str, object] | None = None
 
     def make_client(self, transport: httpx.BaseTransport | None = None) -> httpx.Client:
         return httpx.Client(headers={"X-ShadowGate-Agent-Token": self.agent_token},
                             transport=transport)
+
+    def _check_auth(self, response: httpx.Response) -> bool:
+        """Return False for a rejected credential, raising once rejections persist.
+
+        A single 401 can be transient (a server restart, or a server-side fault), so
+        only ``auth_retries`` consecutive rejections stop the agent. 403 is final.
+        """
+        if response.status_code == 403:
+            raise AgentAuthError("agent credential forbidden")
+        if response.status_code != 401:
+            self._auth_failures = 0
+            return True
+        self._auth_failures += 1
+        if self._auth_failures > self.auth_retries:
+            raise AgentAuthError("invalid agent credential")
+        time.sleep(self.retry_backoff * self._auth_failures)
+        return False
 
     def _deliver(self, client: httpx.Client) -> None:
         for attempt in range(self.result_retries + 1):
@@ -36,8 +56,8 @@ class Poller:
                 response = client.post(f"{self.server_url}/agent/result", json=self._pending)
             except httpx.TransportError:
                 continue
-            if response.status_code in (401, 403):
-                raise AgentAuthError("invalid agent credential")
+            if not self._check_auth(response):
+                continue
             if response.is_success or response.is_client_error:
                 self._pending = None
                 return
@@ -48,9 +68,7 @@ class Poller:
             if self._pending is not None:
                 return False
         response = client.post(f"{self.server_url}/agent/poll", json={})
-        if response.status_code in (401, 403):
-            raise AgentAuthError("invalid agent credential")
-        if response.status_code != 200:
+        if not self._check_auth(response) or response.status_code != 200:
             return False
         try:
             payload = response.json()

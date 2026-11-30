@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from shadowgate.server.audit import AuditLog
+from shadowgate.server.db import locked
 from shadowgate.server.queue import SqlQueue
 
 
@@ -29,17 +31,20 @@ class Store:
     def __init__(self, path: str, audit: AuditLog | None = None) -> None:
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        # Guards self._conn, which the queue and run engine share (see server/db.py).
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._setup()
-        self.queue = SqlQueue(path, conn=self._conn)
+        self.queue = SqlQueue(path, conn=self._conn, lock=self._lock)
         self.audit: AuditLog = audit or AuditLog(str(Path(path).parent / "audit.log"))
         from shadowgate.server.runs import RunEngine
 
-        self.engine = RunEngine(self._conn, self.queue, self.audit)
+        self.engine = RunEngine(self._conn, self.queue, self.audit, lock=self._lock)
 
+    @locked
     def _setup(self) -> None:
         with closing(self._conn.cursor()) as cur:
             cur.executescript(
@@ -65,6 +70,7 @@ class Store:
                         "ON agents(secret_hash)")
         self._conn.commit()
 
+    @locked
     def mint_token(self, ttl_minutes: int = 30, agent_id: str | None = None) -> str:
         token = secrets.token_urlsafe(24)
         minted = datetime.now(UTC)
@@ -110,14 +116,17 @@ class Store:
                           detail={"tags": tags, "bound": bound, "reclaimed": not inserted})
         return EnrollOutcome.ENROLLED, secret
 
+    @locked
     def authenticate_agent(self, token: str) -> str | None:
         digest = hashlib.sha256(token.encode()).hexdigest()
         row = self._conn.execute("SELECT id FROM agents WHERE secret_hash=?", (digest,)).fetchone()
         return str(row[0]) if row else None
 
+    @locked
     def list_agents(self) -> list[dict[str, Any]]:
         rows = self._conn.execute("SELECT id,tags,enrolled_at FROM agents").fetchall()
         return [{"id": r[0], "tags": r[1], "enrolled_at": r[2]} for r in rows]
 
+    @locked
     def enrollment_count(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0])
