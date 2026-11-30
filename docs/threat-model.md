@@ -54,7 +54,7 @@ authorized to administer. It is designed to make unauthorized use hard.
 | Duplicate HTTP delivery of a result | Same owner + terminal with same `ok` → `200 {"status": "duplicate"}` (no audit/engine side effects); different `ok` or non-`running` → `409`; unknown/other-agent job → `404` |
 | Worker crash mid-job | Row stays `running`; operator surface for re-queue (future) |
 | Audit log edited or reordered | `verify_chain()` returns false |
-| Audit log truncated or emptied | **Not detected**: still returns true (nothing anchors the head) |
+| Audit log truncated or emptied | Detected against the `<log>.head` anchor; if the server writes again, it keeps the old anchor and logs `audit_anchor_mismatch`. Not detected if the anchor is also rewritten or deleted before a restart |
 | Concurrent audit writes (no tampering) | Serialized per file within one process; a second process writing the same file can fork the chain |
 | Concurrent HTTP requests | Shared sqlite connection is serialized by one lock; the agent `Poller` retries a 401 up to 3 times with backoff and stops on persistent 401 or any 403 |
 | Compromised plugin package | Gate exists in `plugins/gate.py` but is not yet wired into an agent CLI |

@@ -24,7 +24,7 @@ actions) against them, and review the results on an audit log and a read-only da
 | **Job ownership** | An agent can claim and complete only jobs assigned to its own id. A retried identical result is acknowledged as `duplicate`; a conflicting one is rejected. |
 | **Job queue** | SQLite (WAL mode). Each job is claimed with a single `UPDATE … RETURNING`. |
 | **Runbooks** | Sets of steps with dependencies, registered under a name (`unnamed` if omitted). Validation rejects cycles. Steps fan out to agents by tag, with a per-run concurrency cap and compensating steps on failure. |
-| **Audit log** | An append-only JSONL file. Each entry includes the SHA-256 of the previous one, so `GET /audit?verify=true` detects in-place edits. |
+| **Audit log** | An append-only JSONL file. Each entry includes the SHA-256 of the previous one, and a sidecar `audit.log.head` anchors the newest entry, so `GET /audit?verify=true` detects edited, reordered, removed or rewritten entries and says where. |
 | **Dashboard** | Server-rendered read-only pages at `/ui` (agents, job counts, runs). |
 | **Builtin actions** | `system_info`, `disk_health`, `file_fetch` (returns a byte count and a truncation flag, never file contents), `service_status` (`systemctl is-active`). |
 
@@ -246,7 +246,9 @@ yet implemented.
   just before the commit. If the audit write fails, nothing is committed. In the rare case
   that the database commit itself fails after that, the log holds entries for a change
   that did not happen.
-- **Audit log:** deleting the newest entries is not detected.
+- **Audit log:** the anchor sits next to the log, so someone who can rewrite both files
+  consistently (or delete the anchor and restart the server) is not detected. Copy
+  `verification` output or the anchor off the host if that matters.
 - **Transport:** no TLS. Tokens travel in clear text; keep the server on loopback or behind
   a TLS-terminating proxy you control. mTLS is not implemented.
 - **Agent credentials:** they cannot be rotated or revoked, and agent tags cannot be changed

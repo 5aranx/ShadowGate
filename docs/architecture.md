@@ -68,13 +68,26 @@ in the codebase, but are not yet wired into an agent CLI.
 ## Audit integrity
 
 `AuditLog.append` writes `prev = sha256(canonical(last_entry))` into each JSONL
-line and `verify_chain()` recomputes the chain. Editing or reordering an existing
-line is detected (`tests/test_audit.py` covers the edit case).
+line, and `verify()` recomputes the chain. After every write, the sidecar
+`<log>.head` records `{count, head}`. Verification reports `ok`, the number of
+entries, how many leading entries check out, the anchored count, and an error:
+
+- an edited, reordered or corrupt entry: where the chain breaks;
+- a log shorter than its anchor: the newest entries were removed;
+- a log whose entry at the anchored position has a different hash: rewritten;
+- a missing or unreadable anchor.
+
+If the server finds the log changed behind its back when it next writes, it
+keeps the old anchor as `<log>.head.<timestamp>` and appends an
+`audit_anchor_mismatch` entry before continuing, so the evidence survives and
+`verify()` keeps failing.
+
+Appends are O(1): the head hash, entry count and file size are cached per file,
+and the file is re-read only when its size shows another writer.
 
 Known limits:
-- **Tail truncation is not detected.** Removing the newest line(s), or emptying
-  the file, still verifies, because nothing anchors the head.
-- **Appends are serialized per process.** Reading the head and writing the
-  entry happen under one lock per file, so concurrent requests keep one chain.
-  Two processes writing the same file can still fork it. Each append still
-  re-reads the whole file (O(n)).
+- **The anchor is local.** Rewriting the log and its anchor consistently, or
+  deleting the anchor and restarting (an existing log without an anchor is
+  adopted as-is), is not detected. Signed or off-host checkpoints are future work.
+- **Appends are serialized per process.** Two processes writing the same file
+  can still fork the chain.

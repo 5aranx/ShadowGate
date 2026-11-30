@@ -7,6 +7,15 @@ All notable changes to ShadowGate are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Audit head anchor (`<log>.head`): `GET /audit?verify=true` now detects removed or rewritten
+  newest entries and returns a `verification` object (entries, how many verified, anchored
+  count, error). Tampering found while writing is recorded as `audit_anchor_mismatch` and
+  the old anchor is kept.
+
+### Changed
+- Audit appends are O(1) instead of re-reading the whole log.
+
 ### Fixed
 - Each request is now one database transaction. A failure part-way (audit write, run
   engine, enqueue) rolls everything back: no job stuck `running` after a failed claim, no

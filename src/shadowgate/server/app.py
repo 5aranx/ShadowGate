@@ -242,7 +242,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @reads.get("/audit")
     def audit_log(audit: AuditLog = Depends(get_audit), verify: bool = False) -> dict[str, Any]:
-        return {"entries": audit.entries(), "verified": audit.verify_chain() if verify else None}
+        if not verify:
+            return {"entries": audit.entries(), "verified": None}
+        result = audit.verify()
+        return {"entries": audit.entries(), "verified": result.ok,
+                "verification": result.as_dict()}
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
